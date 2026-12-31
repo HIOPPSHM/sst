@@ -1344,6 +1344,7 @@ function setVal(rid, v) {
   if (!S.drafts[k]) S.drafts[k] = {};
   S.drafts[k][rid] = v;
   LS.set("fp.drafts", S.drafts);
+  rememberSoon();          /* 手填的同时就记住，不必等提交 */
 }
 function fillCount(t, s) { return checkSpot(t, s).filled; }
 
@@ -1401,7 +1402,7 @@ function renderForm() {
       '<div class="missbar" id="missbox" style="display:none"></div>' +
       '<button class="btn ghost" id="mefill" style="margin:0 0 8px">按上次填写的数据填满</button>' +
       '<button class="btn ghost" id="savetpl" style="margin:0 0 8px">把这一条存成这个任务的模板</button>' +
-      '<button class="btn ghost" id="quick" style="margin:0 0 12px">整页按「正常」一键填满</button>' +
+      '<button class="btn ghost" id="quick" style="margin:0 0 12px">按上次数据 + 正常 一键填满</button>' +
       eqGroupsHTML(s) +
     '</div>' +
     '<div class="footbar" style="flex-wrap:wrap">' +
@@ -1455,16 +1456,12 @@ function renderForm() {
     toast("已存成「" + S.task.name + "」的模板，共 " + n + " 项");
   };
   document.getElementById("quick").onclick = function () {
-    s.contents.forEach(function (c) {
-      if (c.type !== 1 || !c.enums.length) return;
-      /* 优先用原版下发的默认值，其次正确值，最后才取第一个选项 */
-      var pick = "";
-      if (c.def && c.enums.indexOf(c.def) >= 0) pick = c.def;
-      else if (c.right && c.enums.indexOf(c.right) >= 0) pick = c.right;
-      else pick = c.enums[0] || "";
-      if (pick) setVal(c.rid, { v: pick });
-    });
-    renderForm(); toast("已按原版默认值填好，检查一遍再提交");
+    var f = prepSpot(S.task, S.spot, false);
+    LS.set("fp.drafts", S.drafts);
+    renderForm();
+    var r = checkSpot(S.task, S.spot);
+    toast("已铺上次数据 " + f.mem + " 项 + 按正常补 " + f.normal + " 项" +
+      (r.ok ? "，这一条全绿，可以下一步" : "，还差 " + r.missing.length + " 项（数值类要手填）"));
   };
 
   s.contents.forEach(function (c, i) {
@@ -2168,23 +2165,86 @@ function memFillSpot(t, s, onlyEmpty) {
 
 function spotFilledBy(t, s) { return checkSpot(t, s).ok; }
 
+/* ============================================================
+   「整页按正常一键填满」的引擎版（不在表单里点，也能用）
+   —— 只处理选项类：正确值 → 原版默认值 → 含"正常/完好/合格"字样的选项 → 第一个选项
+   —— 数值类绝不编造：没有上次数据或模板就留空，交给校验拦下
+   ============================================================ */
+var NORMAL_WORDS = /正常|完好|合格|无异常|正常无|齐全|有效|完好无损|是$|无$/;
+
+function normalPick(c) {
+  if (!c || c.type !== 1) return "";
+  var en = c.enums || [];
+  if (!en.length) return "";
+  if (c.right && en.indexOf(c.right) >= 0) return c.right;
+  if (c.def && en.indexOf(c.def) >= 0) return c.def;
+  var i;
+  for (i = 0; i < en.length; i++) {
+    if (NORMAL_WORDS.test(String(en[i] || ""))) return en[i];
+  }
+  return en[0] || "";
+}
+
+/* 把一条点位里还空着的选项类项按"正常"补齐（已有值一律不动） */
+function normalFillSpot(t, s, onlyEmpty) {
+  var n = 0, d = S.drafts[dkeyOf(t, s)] || {};
+  (s.contents || []).forEach(function (c) {
+    if (!c || c.rid == null) return;
+    if (onlyEmpty !== false) {
+      var cur = d[c.rid];
+      if (cur && cur.v !== undefined && String(cur.v).trim() !== "") return;
+    }
+    var pick = normalPick(c);
+    if (!pick) return;
+    setValRaw(t, s, c.rid, pick, "");
+    n++;
+  });
+  return n;
+}
+
+/* 一条点位统一预处理：先铺上次填写的数据（模板优先），再把剩下的选项类按正常补齐。
+   所有自动路径（刷新、一键、定时、提交前同步）都只走这一个口子。 */
+function prepSpot(t, s, onlyEmpty) {
+  var m = memFillSpot(t, s, onlyEmpty !== false);
+  var n = normalFillSpot(t, s, true);
+  return { mem: m, normal: n, total: m + n };
+}
+
+/* 手填即时记忆：停手 700ms 就落一次盘，没提交也不丢 */
+var _memTm = null;
+function rememberSoon() {
+  if (_memTm) clearTimeout(_memTm);
+  _memTm = setTimeout(function () {
+    _memTm = null;
+    try { if (S.task && S.spot) memSaveSpot(S.task, S.spot); } catch (e) {}
+  }, 700);
+}
+
 function memCount() { return Object.keys(S.memFp || {}).length; }
 
 /* 全部点位一次性自动铺上次的数据。
    任务一刷新（新一轮 ID 下发）就跑一次，所以每一项都是"上次填过什么，这次就填什么"。 */
 function autoFillAll(list) {
-  var it = 0, sp = 0, lack = 0, partial = 0;
+  var it = 0, sp = 0, lack = 0, partial = 0, nr = 0, green = 0, all = 0;
   (list || S.tasks || []).forEach(function (t) {
     (t.spots || []).forEach(function (s) {
-      var add = memFillSpot(t, s, true);
-      if (add) { it += add; sp++; }
+      var f = prepSpot(t, s, true);
+      if (f.mem) it += f.mem;
+      nr += f.normal;
+      if (f.total) sp++;
       var r = checkSpot(t, s);
-      if (r.total && !r.ok) { lack += r.missing.length; if (r.filled) partial++; }
+      if (r.total) {
+        all++;
+        if (r.ok) green++;
+        else { lack += r.missing.length; if (r.filled) partial++; }
+      }
     });
   });
-  if (it) LS.set("fp.drafts", S.drafts);
-  S.autoFillInfo = { items: it, spots: sp, lack: lack, partial: partial, at: Date.now() };
-  if (it) log("⚡ 自动填充 " + sp + " 个点位 / " + it + " 项（来自上次填写的数据）");
+  if (it || nr) LS.set("fp.drafts", S.drafts);
+  S.autoFillInfo = { items: it, normal: nr, spots: sp, green: green, all: all,
+                     lack: lack, partial: partial, at: Date.now() };
+  if (it || nr) log("⚡ 自动填充 " + sp + " 个点位：上次数据 " + it + " 项 + 按正常补 " + nr + " 项；全绿 " +
+    green + "/" + all + (lack ? "（仍缺 " + lack + " 项，数值类没历史读数得先手填一次）" : ""));
   return S.autoFillInfo;
 }
 
@@ -2246,7 +2306,7 @@ function syncTask(t) {
     (nt.spots || []).forEach(function (s) {
       var sn = snaps[seqKeyOf(s)];
       if (sn && sn.length) moved += remapSpot(nt, s, sn);
-      memFillSpot(nt, s, true);          /* 空着的用模板 / 上次提交记住的值补 */
+      prepSpot(nt, s, true);            /* 空着的先按模板 / 上次数据补，再补「正常」 */
     });
     LS.set("fp.drafts", S.drafts);
     (S.tasks || []).forEach(function (x, i) {
@@ -2718,12 +2778,18 @@ function submitSpots(t, spots, opt) {
       throw e2;
     }
 
+    /* 同步后新一轮 ID 可能带来新项：先按上次数据 + 正常补一遍，再校验 */
+    var filledNow = 0;
+    list.forEach(function (s) { filledNow += prepSpot(t, s, true).total; });
+    if (filledNow) LS.set("fp.drafts", S.drafts);
+
     /* 硬闸门：一批里只要有一条点位没填全，整单都不发。
        宁可少交一轮，也不许把半截数据传上去变成漏检。 */
     var bad = [];
     list.forEach(function (s) {
       var r = checkSpot(t, s);
-      if (!r.ok) bad.push({ s: s, r: r });
+      if (r.ok) return;
+      bad.push({ s: s, r: r });
     });
     if (bad.length) {
       var msg = bad.slice(0, 3).map(function (b) {
@@ -2768,9 +2834,9 @@ function quickSubmitFav(i) {
   var todo = t.spots.filter(function (s) { return !spotDone(t, s); });
   if (!todo.length) { toast("这一轮已经全部提交过了"); return; }
 
-  todo.forEach(function (s) { memFillSpot(t, s, true); });
+  todo.forEach(function (s) { prepSpot(t, s, true); });
   LS.set("fp.drafts", S.drafts);
-  /* 逐项校验：只有整条填满的点位才进提交队列 */
+  /* 逐项校验：这个任务的点位必须全部全绿，一条缺项就整单不发 */
   var ready = [], lack = [];
   todo.forEach(function (s) {
     var r = checkSpot(t, s);
@@ -2778,27 +2844,22 @@ function quickSubmitFav(i) {
     else lack.push({ s: s, r: r });
   });
 
-  if (!ready.length) {
+  if (lack.length) {
     var one = lack[0];
-    var tail = one ? ("（「" + (one.s.name || "点位") + "」还差 " + one.r.missing.length + " 项）") : "";
-    toast("这些点位还没填全，不能提交" + tail);
-    log("✕ 一键提交被拦下：" + lack.map(function (x) {
+    toast("还有 " + lack.length + " 个点位没填全，整单没交（缺 " + one.r.missing.length + " 项起）");
+    log("✕ 一键提交被拦下（全绿才提交）：" + lack.map(function (x) {
       return (x.s.name || "点位") + " 缺 " + x.r.missing.length + " 项（" + missBrief(x.r, 2) + "）";
     }).join("；"));
     S.task = t;
-    S.spot = (one ? one.s : todo[0]);
+    S.spot = one.s;
     S.formFrom = "fav";
     S.page = "form";
     render();
+    setTimeout(function () { gotoFirstMiss(one.r); }, 120);
     return;
   }
-  var msg = "按上次填写的数据提交 " + ready.length + " 个点位？";
-  if (lack.length) {
-    msg += "\n\n另有 " + lack.length + " 个点位没填全，这次一律不交：\n" +
-      lack.slice(0, 4).map(function (x) {
-        return "· " + (x.s.name || "点位") + " 还差 " + x.r.missing.length + " 项（" + missBrief(x.r, 2) + "）";
-      }).join("\n") + (lack.length > 4 ? "\n· …等 " + lack.length + " 个" : "");
-  }
+
+  var msg = "按上次填写的数据 + 自动补「正常」提交 " + ready.length + " 个点位？\n\n全部已填满、无缺项。";
   msg += "\n\n（温湿度这类数值也会沿用上次的，需要改就先点「看点位」进去改）";
   if (!confirm(msg)) return;
 
@@ -2825,12 +2886,17 @@ function memReadySpots(t) {
 function describeAuto(r) {
   if (!r) return "没有结果";
   var p = [];
+  if (r.filled && (r.filled.mem || r.filled.normal)) {
+    p.push("铺 " + (r.filled.mem + r.filled.normal) + " 项（上次 " + r.filled.mem + " + 正常 " + r.filled.normal + "）");
+  }
+  if (r.allSpots) p.push("全绿 " + (r.green || 0) + "/" + r.allSpots);
   if (r.ok) p.push("成功 " + r.ok + " 个点位");
   if (r.tasks) p.push(r.tasks + " 个任务");
   if (r.skip) p.push("跳过 " + r.skip);
-  if (r.noMem) p.push(r.noMem + " 个点位没填全未提交" + (r.lackItems ? "（共缺 " + r.lackItems + " 项）" : ""));
+  if (r.blocked) p.push(r.blocked + " 个任务有缺项未交" + (r.blockedNote ? "（" + r.blockedNote + "）" : ""));
+  else if (r.noMem) p.push(r.noMem + " 个点位缺项");
   if (r.msg) p.push(r.msg);
-  if (!r.ok && !r.msg) p.push("这一轮没有要交的点位");
+  if (!r.ok && !r.msg && !r.blocked) p.push("这一轮没有要交的点位");
   return (r.trigger ? r.trigger + " · " : "") + p.join(" · ");
 }
 
@@ -2849,25 +2915,41 @@ function runAutoAll(trigger, retried) {
 
   return fetchAllTasks().then(function (list) {
     S.tasks = list;
-    var jobs = [];
+    var jobs = [], fillMem = 0, fillNor = 0, green = 0, all = 0;
     (S.favTasks || []).forEach(function (f) {
       var t = favMatch(f, list);
       if (!t) { res.skip++; return; }
       var todo = t.spots.filter(function (s) { return S.auto.re || !spotDone(t, s); });
       if (!todo.length) return;
-      var ready = [];
+
+      /* 每条点位：先铺上次填写的数据（模板优先），剩下的选项类按「正常」补齐 */
+      var ready = [], lack = [];
       todo.forEach(function (s) {
-        memFillSpot(t, s, true);
+        var fz = prepSpot(t, s, true);
+        fillMem += fz.mem; fillNor += fz.normal;
+        all++;
         var r = checkSpot(t, s);
-        if (r.ok) ready.push(s);
+        if (r.ok) { ready.push(s); green++; }
         else {
+          lack.push({ s: s, r: r });
           res.noMem++;
           res.lackItems = (res.lackItems || 0) + r.missing.length;
-          log("· 少填未交：" + (s.name || "点位") + " 还差 " + r.missing.length + " 项（" + missBrief(r, 3) + "）");
+          log("· 整任务不交：" + (t.name || "任务") + " / " + (s.name || "点位") +
+            " 还差 " + r.missing.length + " 项（" + missBrief(r, 3) + "）");
         }
       });
+
+      /* 一个任务里只要有一条点位没全绿，这个任务整单不发 */
+      if (lack.length) {
+        res.blocked = (res.blocked || 0) + 1;
+        res.blockedNote = (t.name || "任务") + " 缺 " + lack[0].r.missing.length + " 项起";
+        return;
+      }
       if (ready.length) jobs.push({ t: t, spots: ready });
     });
+    res.filled = { mem: fillMem, normal: fillNor };
+    res.green = green; res.allSpots = all;
+    if (fillMem || fillNor) LS.set("fp.drafts", S.drafts);
     if (!jobs.length) return res;
 
     res.tasks = jobs.length;
@@ -2973,8 +3055,18 @@ function drawAutoBox() {
   box.innerHTML = '<div class="card">' +
     '<div class="row"><h3>全自动提交</h3>' +
       '<span class="tag ' + (a.on ? 'ok' : '') + '">' + (a.on ? '定时已开' : '定时关着') + '</span></div>' +
-    '<div class="dim" style="margin-top:6px">收藏里的点位不用点进去，按上次填过的数据自动铺满再提交。已记住 <b style="color:#f59e0b">' +
-      memCount() + '</b> 项。没填全的一律不提交。</div>' +
+    '<div class="dim" style="margin-top:6px">收藏里的点位不用点进去：先按<b style="color:#7dd3fc">上次填写的数据</b>铺满，剩下的选项类再自动按<b style="color:#22c55e">正常</b>补齐。' +
+      '一条点位只要有一项没填上（数值类没历史读数就会这样），整个任务这一轮都不提交。已记住 <b style="color:#f59e0b">' +
+      memCount() + '</b> 项。</div>' +
+    (function () {
+      var f = S.autoFillInfo;
+      if (!f) return "";
+      var st = f.lack
+        ? '<span style="color:#f59e0b">' + f.green + '/' + f.all + ' 个点位全绿，共缺 ' + f.lack + ' 项</span>'
+        : '<span style="color:#22c55e">' + f.all + ' 个点位全部全绿</span>';
+      return '<div style="margin-top:8px;font-size:12px;color:#8fa0bd">当前数据：' + st +
+        '（这次新补 ' + ((f.items || 0) + (f.normal || 0)) + ' 项）</div>';
+    })() +
     (function () {
       var re = !!S.auto.re;
       return '<div style="display:flex;align-items:center;justify-content:space-between;margin-top:12px;gap:10px">' +
@@ -2984,7 +3076,7 @@ function drawAutoBox() {
           (re ? '已开' : '关着') + '</button>' +
       '</div>';
     })() +
-    '<button class="btn" id="autoNow" style="margin-top:12px">立即全部提交（用上次数据）</button>' +
+    '<button class="btn" id="autoNow" style="margin-top:12px">立即全部提交（上次数据 + 正常）</button>' +
     '<div class="dim" style="margin-top:14px">定时自动提交 · 想几点就设几点</div>' +
     '<div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px">' + chips + '</div>' +
     '<div style="display:flex;gap:8px;margin-top:10px;align-items:stretch">' +
