@@ -136,6 +136,9 @@ pre.json{background:#0e1727;border:1px solid var(--line);border-radius:12px;padd
 .item .memtag{font-size:11px;color:#7fb3ff;border:1px solid rgba(47,124,246,.4);
   background:rgba(47,124,246,.1);border-radius:99px;padding:1px 7px;margin-left:6px}
 .btn.block{background:#3a1d24;border:1px solid rgba(239,68,68,.5);color:#ffc9c9}
+.btn.submitall{background:linear-gradient(180deg,#22c55e,#15a34a);color:#06240f;
+  box-shadow:0 8px 20px rgba(34,197,94,.28)}
+.btn.submitall[disabled]{opacity:.55}
 </style>
 </head>
 <body>
@@ -1349,9 +1352,10 @@ function seqBarHTML(t, s) {
   if (!seqActive(t)) return "";
   var i = seqIndex(t, s), n = (t.spots || []).length;
   var left = (t.spots || []).filter(function (x) { return !spotDone(t, x); }).length;
-  return '<div class="info" style="margin:0 0 10px">🔁 顺序填表 · 第 ' + (i + 1) + ' / ' + n + ' 个' +
-    ' · 还剩 ' + left + ' 个待填' +
-    '　<span style="color:#7dd3fc;font-weight:600" id="seqnext">下一个 ›</span>' +
+  var doneN = n - left;
+  return '<div class="info" style="margin:0 0 10px">📍 第 ' + (i + 1) + ' / ' + n + ' 个点位' +
+    ' · 已填好 ' + doneN + ' / ' + n + ' 个' +
+    '　<span style="color:#7dd3fc;font-weight:600" id="seqnext">跳过 ›</span>' +
     '　<span style="color:#9aa4b2" id="seqquit">退出</span></div>';
 }
 
@@ -1374,6 +1378,12 @@ function eqGroupsHTML(s) {
 
 function renderForm() {
   var s = S.spot, tt = S.task;
+  /* 只要这个点位属于一个有多个点位的任务，就自动进入"一条条往下填"，
+     这样底部永远是「下一步」，提交是等全任务填满才发生的事。 */
+  if (tt && tt.spots && tt.spots.length && !seqActive(tt)) {
+    var _i = seqIndex(tt, s);
+    if (_i >= 0) S.seq = { tid: tt.patrolTaskId, from: (S.formFrom || "spots"), pos: _i };
+  }
   /* 进表单先把上次填过的数据补上（只填空的，不动已经手填/改过的） */
   memFillSpot(tt, s, true);
   LS.set("fp.drafts", S.drafts);
@@ -1394,9 +1404,10 @@ function renderForm() {
       '<button class="btn ghost" id="quick" style="margin:0 0 12px">整页按「正常」一键填满</button>' +
       eqGroupsHTML(s) +
     '</div>' +
-    '<div class="footbar">' +
+    '<div class="footbar" style="flex-wrap:wrap">' +
+      '<button class="btn submitall" id="taskSub" style="display:none;width:100%;order:-1">提交整个巡检任务</button>' +
       '<button class="btn ghost" id="save" style="flex:1">存草稿</button>' +
-      '<button class="btn" id="sub" style="flex:2">提交</button>' +
+      '<button class="btn" id="sub" style="flex:2">下一步 ›</button>' +
     '</div>';
 
   var chk = document.getElementById("chk");
@@ -1408,13 +1419,21 @@ function renderForm() {
     if (S.formFrom === "fav" && S.page === "fav") { S.page = "fav"; renderFav(); }
   };
   document.getElementById("save").onclick = function () { LS.set("fp.drafts", S.drafts); toast("已存本机，断网也不丢"); };
-  document.getElementById("sub").onclick = function () { doSubmit(); };
+  document.getElementById("sub").onclick = function () { nextSpot(); };
+  var tsub = document.getElementById("taskSub");
+  if (tsub) tsub.onclick = function () { submitWholeTask(S.task); };
   document.getElementById("sync").onclick = function () { manualSync(); };
   var sqn = document.getElementById("seqnext");
   if (sqn) sqn.onclick = function () {
     if (!seqActive(S.task)) return;
-    var nx = seqNextIdx(S.task, seqIndex(S.task, S.spot));
-    if (nx < 0) { toast("没有别的待填点位了"); return; }
+    var cur = seqIndex(S.task, S.spot);
+    var nx = nextUnfilledIdx(S.task, cur);
+    if (nx < 0) {
+      /* 都填好了：跳到下一个还没提交的点位供核对 */
+      nx = seqIndex(S.task, S.spot) + 1;
+      while (nx < S.task.spots.length && spotDone(S.task, S.task.spots[nx])) nx++;
+      if (nx >= S.task.spots.length) { toast("没有别的待填点位了"); return; }
+    }
     seqOpen(S.task, nx, true);
     toast("跳到第 " + (nx + 1) + " 个点位");
   };
@@ -1500,9 +1519,9 @@ function refreshProg() {
   var txt = document.getElementById("progtxt");
   if (txt) {
     txt.innerHTML = r.ok
-      ? '已填 <b style="color:#22c55e">' + r.filled + ' / ' + r.total + '</b> 项 · 全部填完，可以提交'
+      ? '已填 <b style="color:#22c55e">' + r.filled + ' / ' + r.total + '</b> 项 · 这一条填完了，可以下一步'
       : '已填 <b style="color:#f59e0b">' + r.filled + ' / ' + r.total + '</b> 项 · 还差 ' +
-        '<b style="color:#ef4444">' + r.missing.length + '</b> 项，填全才能提交';
+        '<b style="color:#ef4444">' + r.missing.length + '</b> 项，填全才能下一步';
   }
   var box = document.getElementById("missbox");
   if (box) {
@@ -1519,12 +1538,60 @@ function refreshProg() {
     if (!el) return;
     if (mk[i]) el.classList.add("miss"); else el.classList.remove("miss");
   });
+  /* 底部固定只有「下一步」（和存草稿）。
+     绿色的「提交整个巡检任务」只有全任务所有点位都填满、一项不漏时才显示出来。 */
   var sub = document.getElementById("sub");
-  if (sub) {
-    if (r.ok) { sub.textContent = "提交"; sub.classList.remove("block"); }
-    else { sub.textContent = "还差 " + r.missing.length + " 项，填全才能提交"; sub.classList.add("block"); }
+  if (sub && !S.syncing) {
+    if (!r.ok) {
+      sub.textContent = "还差 " + r.missing.length + " 项，填全才能下一步";
+      sub.classList.add("block");
+    } else {
+      var leftN = unfilledCount(t);
+      sub.textContent = leftN > 0
+        ? ("下一步 ›（还剩 " + leftN + " 个点位要填）")
+        : "下一步 ›（点位都填好了，可以提交）";
+      sub.classList.remove("block");
+    }
   }
+  updateSubmitAllBtn(t);
   return r;
+}
+
+/* 还没填满的点位数（不含已提交的） */
+function unfilledCount(t) {
+  if (!t || !t.spots) return 0;
+  return t.spots.filter(function (s) {
+    return !spotDone(t, s) && !checkSpot(t, s).ok;
+  }).length;
+}
+
+/* 整任务就绪情况：所有未提交的点位都填满，且至少还有一条可交 */
+function taskReadyInfo(t) {
+  var r = { ready: false, n: 0, items: 0, bad: [], todo: [] };
+  if (!t || !t.spots || !t.spots.length) return r;
+  t.spots.forEach(function (s) {
+    if (spotDone(t, s)) return;
+    r.todo.push(s);
+    var c = checkSpot(t, s);
+    if (c.ok) { r.n++; r.items += c.total; }
+    else r.bad.push({ s: s, r: c });
+  });
+  r.ready = (r.todo.length > 0 && r.bad.length === 0);
+  return r;
+}
+
+/* 提交按钮：不到"全部填满、无漏检"这一步，它根本不出现 */
+function updateSubmitAllBtn(t) {
+  var btn = document.getElementById("taskSub");
+  if (!btn) return;
+  var info = taskReadyInfo(t);
+  if (info.ready && info.n > 0) {
+    btn.style.display = "";
+    btn.disabled = !!S.syncing;
+    btn.textContent = "提交整个巡检任务（" + info.n + " 个点位 · " + info.items + " 项）";
+  } else {
+    btn.style.display = "none";
+  }
 }
 
 function gotoFirstMiss(r) {
@@ -1736,6 +1803,115 @@ function doSubmit() {
     log("✕ 这次没提交成功：" + S.submitErr);
     renderForm();
     toast(S.submitErr);
+  });
+}
+
+/* ============================================================
+   点位底部「下一步」：填满这一条 → 存下来 → 进下一个没填好的点位。
+   这里绝不提交——提交是"整个任务"的事，按钮单独出现。
+   ============================================================ */
+function nextSpot() {
+  var t = S.task, s = S.spot;
+  if (!t || !s) return;
+  if (S.syncing) { toast("正在和服务器同步，稍等一下"); return; }
+
+  var r = checkSpot(t, s);
+  if (!r.ok) {
+    refreshProg(); gotoFirstMiss(r);
+    toast("这一条还差 " + r.missing.length + " 项，填全才能下一步");
+    log("✕ 下一步被拦下：「" + (s.name || "点位") + "」缺 " + r.missing.length +
+      " 项 —— " + missBrief(r, 5));
+    return;
+  }
+
+  LS.set("fp.drafts", S.drafts);
+  var cur = seqIndex(t, s);
+  var nx = nextUnfilledIdx(t, cur);
+
+  if (nx < 0) {
+    /* 所有点位的值都齐了：把「提交整个任务」亮出来，由人来按 */
+    refreshProg();
+    if (taskReadyInfo(t).ready) {
+      toast("所有点位都填好了 ✅ 按上面的「提交整个巡检任务」提交");
+      var b = document.getElementById("taskSub");
+      if (b && b.scrollIntoView) b.scrollIntoView({ behavior: "smooth", block: "center" });
+    } else {
+      toast("没有别的待填点位了");
+    }
+    return;
+  }
+
+  if (!seqActive(t)) S.seq = { tid: t.patrolTaskId, from: S.formFrom || "spots", pos: (cur < 0 ? 0 : cur) };
+  seqOpen(t, nx, true);
+  toast("这一条已存好，进第 " + (nx + 1) + " 个点位（还要填 " + unfilledCount(t) + " 个）");
+}
+
+/* 往后找下一个"没填满、也没提交过"的点位，找不到再绕一圈 */
+function nextUnfilledIdx(t, cur) {
+  var n = t.spots.length, i;
+  for (i = cur + 1; i < n; i++) {
+    if (!spotDone(t, t.spots[i]) && !checkSpot(t, t.spots[i]).ok) return i;
+  }
+  for (i = 0; i < n; i++) {
+    if (i === cur) continue;
+    if (!spotDone(t, t.spots[i]) && !checkSpot(t, t.spots[i]).ok) return i;
+  }
+  return -1;
+}
+
+/* ============================================================
+   提交整个巡检任务：所有点位一起，一次请求。
+   本地先核一遍，有任何一条漏项就不发，直接跳到那条让人补。
+   ============================================================ */
+function submitWholeTask(t) {
+  t = t || S.task;
+  if (!t) return;
+  if (S.syncing) { toast("正在提交，稍等"); return; }
+
+  var info = taskReadyInfo(t);
+  if (!info.todo.length) { toast("这个任务的点位都已经交过了"); return; }
+
+  if (!info.ready) {
+    var b = info.bad[0];
+    var idx = seqIndex(t, b.s);
+    if (idx >= 0) {
+      if (!seqActive(t)) S.seq = { tid: t.patrolTaskId, from: S.formFrom || "spots", pos: idx };
+      else S.seq.pos = idx;
+      seqOpen(t, idx, true);
+      setTimeout(function () { gotoFirstMiss(checkSpot(t, b.s)); }, 120);
+    }
+    toast("「" + (b.s.name || "点位") + "」还差 " + b.r.missing.length + " 项，一项都不能漏");
+    log("✕ 整任务提交被拦下：" + info.bad.map(function (x) {
+      return (x.s.name || "点位") + " 缺 " + x.r.missing.length + " 项";
+    }).join("；"));
+    return;
+  }
+
+  var btn = document.getElementById("taskSub");
+  var oldTxt = btn ? btn.textContent : "";
+  if (btn) { btn.disabled = true; btn.textContent = "正在同步并提交…"; }
+  var subB = document.getElementById("sub");
+  if (subB) subB.disabled = true;
+  S.syncing = true;
+  LS.set("fp.drafts", S.drafts);
+
+  submitSpots(t, info.todo, {}).then(function (n) {
+    S.syncing = false;
+    log("✓ 整个任务已提交：" + n + " 个点位（同步后逐项核对通过）");
+    toast("整个任务提交成功，共 " + n + " 个点位");
+    S.seq = null;
+    var back = (S.formFrom === "book") ? "book" : (S.formFrom === "fav" ? "fav" : "spots");
+    S.page = back; render();
+    if (back === "spots") refreshHome();
+    if (back === "fav") renderFav();
+  }).catch(function (e) {
+    S.syncing = false;
+    var msg = (e && e.message) || "提交失败";
+    log("✕ 整个任务没提交成功：" + msg);
+    if (btn) { btn.disabled = false; btn.textContent = oldTxt || "提交整个巡检任务"; }
+    if (subB) subB.disabled = false;
+    refreshProg();
+    toast(msg);
   });
 }
 
@@ -2775,11 +2951,24 @@ function drawAutoBox() {
     ? (new Date(a.last.at).toTimeString().slice(0, 5) + " · " + a.last.text)
     : "还没跑过";
 
-  var chips = ["08:00", "12:00", "16:00", "20:00"].map(function (t) {
+  var quick = ["08:00", "12:00", "16:00", "20:00"];
+  var chips = quick.map(function (t) {
     var on = times.indexOf(t) >= 0;
     return '<span data-chip="' + t + '" style="padding:8px 13px;border-radius:20px;font-size:13px;' +
-      (on ? 'background:#2f7cf6;color:#fff' : 'background:#1b2430;color:#9fb0c3') + '">' + t + '</span>';
-  }).join("") + '<span id="addTime" style="padding:8px 13px;border-radius:20px;font-size:13px;background:#1b2430;color:#9fb0c3">＋自定义</span>';
+      (on ? 'background:#2f7cf6;color:#fff' : 'background:#1b2430;color:#9fb0c3') + '">' +
+      (on ? '✓ ' : '') + t + '</span>';
+  }).join("");
+
+  /* 已设定的时间：自定义的也在这一列里，点 × 就删掉 */
+  var chipset = times.map(function (t) {
+    return '<span data-del="' + t + '" style="padding:8px 12px;border-radius:20px;font-size:13px;' +
+      'background:#2f7cf6;color:#fff">' + t + ' <b style="opacity:.85">×</b></span>';
+  }).join("") || '<span class="dim">还没设时间，下面填一个点「添加」</span>';
+
+  var defT = (function () {
+    var d = new Date();
+    return pad2(d.getHours()) + ":" + pad2(d.getMinutes());
+  })();
 
   box.innerHTML = '<div class="card">' +
     '<div class="row"><h3>全自动提交</h3>' +
@@ -2796,8 +2985,15 @@ function drawAutoBox() {
       '</div>';
     })() +
     '<button class="btn" id="autoNow" style="margin-top:12px">立即全部提交（用上次数据）</button>' +
-    '<div class="dim" style="margin-top:14px">定时自动提交</div>' +
+    '<div class="dim" style="margin-top:14px">定时自动提交 · 想几点就设几点</div>' +
     '<div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px">' + chips + '</div>' +
+    '<div style="display:flex;gap:8px;margin-top:10px;align-items:stretch">' +
+      '<input id="newTime" type="time" value="' + defT + '" step="60" ' +
+        'style="flex:1;background:#0f1620;border:1px solid #22303f;color:#e6edf5;border-radius:12px;' +
+        'padding:11px 12px;font-size:16px;min-height:46px;box-sizing:border-box">' +
+      '<button class="btn" id="addTime" style="width:auto;margin:0;padding:0 20px;font-size:14px">添加</button>' +
+    '</div>' +
+    '<div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:10px">' + chipset + '</div>' +
     '<button class="btn ' + (a.on ? 'ghost' : '') + '" id="autoToggle" style="margin-top:10px">' +
       (a.on ? '关掉定时' : '开启定时') + '</button>' +
     (function () {
@@ -2854,19 +3050,36 @@ function drawAutoBox() {
     drawAutoBox();
   };
 
-  document.getElementById("addTime").onclick = function () {
-    var s = prompt("加一个时间点（24 小时制，比如 09:30）：", "");
-    if (!s) return;
-    var m = String(s).trim().match(/^(\d{1,2}):(\d{2})$/);
-    if (!m) { toast("时间格式要对，像 09:30"); return; }
-    var t = pad2(parseInt(m[1], 10)) + ":" + m[2];
+  /* 自定义时间：直接读输入框，不走弹窗（WKWebView 原生不支持 prompt） */
+  var addBtn = document.getElementById("addTime");
+  if (addBtn) addBtn.onclick = function () {
+    var inp = document.getElementById("newTime");
+    var v = inp ? String(inp.value || "").trim() : "";
+    var m = v.match(/^(\d{1,2}):(\d{2})$/);
+    if (!m) { toast("时间格式不对，像 09:30"); return; }
+    var hh = parseInt(m[1], 10), mm = parseInt(m[2], 10);
+    if (hh > 23 || mm > 59) { toast("小时 0-23、分钟 0-59"); return; }
+    var t = pad2(hh) + ":" + pad2(mm);
     if (!S.auto.times) S.auto.times = [];
-    if (S.auto.times.indexOf(t) < 0) S.auto.times.push(t);
+    if (S.auto.times.indexOf(t) >= 0) { toast(t + " 已经有了"); return; }
+    S.auto.times.push(t);
     S.auto.times.sort();
     S.auto.on = true;
     saveAuto(); drawAutoBox();
-    toast("已加 " + t);
+    toast("已加上 " + t + "，定时已开");
   };
+
+  /* 点已设的时间 → 删掉 */
+  Array.prototype.forEach.call(box.querySelectorAll("[data-del]"), function (el) {
+    el.onclick = function () {
+      var t = el.getAttribute("data-del");
+      var i = (S.auto.times || []).indexOf(t);
+      if (i >= 0) S.auto.times.splice(i, 1);
+      if (!(S.auto.times || []).length) S.auto.on = false;
+      saveAuto(); drawAutoBox();
+      toast("已删掉 " + t);
+    };
+  });
 }
 
 /* ---------------- 收藏页 ---------------- */
