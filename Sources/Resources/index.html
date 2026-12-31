@@ -2146,6 +2146,15 @@ function drawAutoBox() {
     '<div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px">' + chips + '</div>' +
     '<button class="btn ' + (a.on ? 'ghost' : '') + '" id="autoToggle" style="margin-top:10px">' +
       (a.on ? '关掉定时' : '开启定时') + '</button>' +
+    (function () {
+      var awake = LS.get("fp.awake", false);
+      return '<div style="display:flex;align-items:center;justify-content:space-between;margin-top:14px;gap:10px">' +
+        '<div><div style="font-size:14px">保持屏幕常亮</div>' +
+        '<div class="dim" style="margin-top:2px">开定时时建议打开，锁屏后网页会被系统挂起</div></div>' +
+        '<button class="btn ' + (awake ? '' : 'ghost') + '" id="awakeBtn" style="width:auto;margin:0;padding:9px 15px;font-size:13px">' +
+          (awake ? '已开' : '打开') + '</button>' +
+      '</div>';
+    })() +
     '<div class="dim" style="margin-top:10px">上次：' + h(lastTxt) + '</div>' +
     '<div class="dim" style="margin-top:6px">App 开着（屏幕亮着或刚切回来）才会到点提交；' +
       '关掉期间错过的，打开后 40 分钟内自动补一次。</div>' +
@@ -2176,6 +2185,13 @@ function drawAutoBox() {
       saveAuto(); drawAutoBox();
     };
   });
+
+  document.getElementById("awakeBtn").onclick = function () {
+    var on = !LS.get("fp.awake", false);
+    LS.set("fp.awake", on);
+    toast(on ? "屏幕常亮了，定时更准（注意耗电）" : "已恢复正常锁屏");
+    drawAutoBox();
+  };
 
   document.getElementById("addTime").onclick = function () {
     var s = prompt("加一个时间点（24 小时制，比如 09:30）：", "");
