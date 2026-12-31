@@ -123,6 +123,19 @@ pre.json{background:#0e1727;border:1px solid var(--line);border-radius:12px;padd
 .kv{display:flex;gap:8px;font-size:13px;padding:5px 0;border-bottom:1px solid rgba(35,48,73,.5)}
 .kv .k{color:var(--dim);flex:0 0 62px}
 .kv .v{flex:1;word-break:break-all;font-family:ui-monospace,Menlo,monospace;font-size:12px}
+/* —— 必填校验：缺项标红 + 进度条 —— */
+.prog{height:6px;background:#101a2b;border-radius:99px;overflow:hidden;margin:2px 0 8px;border:1px solid var(--line)}
+.prog>i{display:block;height:100%;background:var(--ok);width:0;transition:width .15s}
+.prog.warn>i{background:var(--warn)}
+.missbar{background:rgba(239,68,68,.13);border:1px solid rgba(239,68,68,.45);color:#ffd2d2;
+  border-radius:12px;padding:10px 12px;margin:0 0 12px;font-size:13px;line-height:1.5}
+.missbar b{color:#fff}
+.item.miss{border-color:var(--bad);box-shadow:inset 0 0 0 1px rgba(239,68,68,.45)}
+.item.miss .nm{color:#ffb4b4}
+.item .misswhy{font-size:12px;color:#ff9b9b;margin-top:4px}
+.item .memtag{font-size:11px;color:#7fb3ff;border:1px solid rgba(47,124,246,.4);
+  background:rgba(47,124,246,.1);border-radius:99px;padding:1px 7px;margin-left:6px}
+.btn.block{background:#3a1d24;border:1px solid rgba(239,68,68,.5);color:#ffc9c9}
 </style>
 </head>
 <body>
@@ -225,6 +238,8 @@ var S = {
   mem: LS.get("fp.mem", {}),        /* 上次填写的数据：按本轮 resultId 记 */
   memFp: LS.get("fp.memFp", {}),    /* 上次填写的数据：按检查项内容记（跨轮次稳定） */
   favTasks: LS.get("fp.favTasks", []), /* 收藏的巡检任务，常驻 */
+  tpl: LS.get("fp.tpl", {}),        /* 每个收藏任务的模板：任务名 → 检查项指纹 → 值 */
+  tplTask: null,                    /* 正在编辑模板的任务 */
   timers: LS.get("fp.timers", []),  /* 定时提交 */
   auto: LS.get("fp.auto", { on: false, times: [], log: {}, last: null }), /* 全自动：一键 + 定时 */
   autoBusy: false,
@@ -582,6 +597,7 @@ function render() {
   if (S.page === "bind") return renderBind();
   if (S.page === "fav") return renderFav();
   if (S.page === "favAdd") return renderFavAdd();
+  if (S.page === "tpl") return renderTpl();
 }
 
 function renderBoot() {
@@ -795,6 +811,8 @@ function refreshHome() {
     })).then(function (list) {
       S.tasks = list;
       autoFillBook(list);
+      /* 新一轮任务到手，立刻按上次填过的数据把每一项铺好 */
+      try { autoFillAll(list); } catch (e) { log("⚠ 自动填充出错：" + (e.message || e)); }
       box.innerHTML = list.map(function (t, i) {
         var done = doneCount(t);
         var total = t.spots.length;
@@ -843,11 +861,13 @@ function renderSpots() {
     '<div class="wrap">' +
       t.spots.map(function (s, i) {
         var dn = spotDone(t, s);
-        var filled = fillCount(t, s);
+        var r = checkSpot(t, s);
         return '<div class="card" data-i="' + i + '">' +
           '<div class="row"><h3>' + h(s.name) + '</h3>' +
-            '<span class="tag ' + (dn ? "ok" : (filled ? "todo" : "")) + '">' +
-              (dn ? "已完成" : (filled ? "填写中 " + filled + "/" + s.contents.length : "待巡")) + '</span></div>' +
+            '<span class="tag ' + (dn ? "ok" : (r.filled ? "todo" : "")) + '">' +
+              (dn ? "已完成" : (r.filled
+                ? "已填 " + r.filled + "/" + r.total + " · 缺 " + r.missing.length
+                : "待巡 " + r.total + " 项")) + '</span></div>' +
           '<div class="dim">' + h(s.location || ("点位编号 " + s.spotId)) + '</div>' +
           '<div class="dim" style="margin-top:6px">检查项 ' + s.contents.length + ' 项</div>' +
         '</div>';
@@ -1313,10 +1333,7 @@ function setVal(rid, v) {
   S.drafts[k][rid] = v;
   LS.set("fp.drafts", S.drafts);
 }
-function fillCount(t, s) {
-  var d = S.drafts["d" + t.patrolTaskId + "_" + s.patrolSpotId] || {};
-  return Object.keys(d).filter(function (k) { var v = d[k]; return v && v.v !== undefined && v.v !== ""; }).length;
-}
+function fillCount(t, s) { return checkSpot(t, s).filled; }
 
 function eqGroupsHTML(s) {
   var out = [], lastEq = null;
@@ -1336,7 +1353,10 @@ function eqGroupsHTML(s) {
 }
 
 function renderForm() {
-  var s = S.spot;
+  var s = S.spot, tt = S.task;
+  /* 进表单先把上次填过的数据补上（只填空的，不动已经手填/改过的） */
+  memFillSpot(tt, s, true);
+  LS.set("fp.drafts", S.drafts);
   var eqCount = (s.equipments || []).length;
   app.innerHTML =
     '<div class="bar"><button class="b" id="back">返回</button>' +
@@ -1344,7 +1364,11 @@ function renderForm() {
     '<div class="wrap">' +
       '<div class="dim" style="margin:-4px 0 10px">' + h(s.location || "") +
         ' · ' + s.contents.length + ' 个检查项' + (eqCount ? ' · ' + eqCount + ' 台设备' : '') + '</div>' +
+      '<div class="prog" id="progbar"><i></i></div>' +
+      '<div class="dim" id="progtxt" style="margin:0 0 10px"></div>' +
+      '<div class="missbar" id="missbox" style="display:none"></div>' +
       '<button class="btn ghost" id="mefill" style="margin:0 0 8px">按上次填写的数据填满</button>' +
+      '<button class="btn ghost" id="savetpl" style="margin:0 0 8px">把这一条存成这个任务的模板</button>' +
       '<button class="btn ghost" id="quick" style="margin:0 0 12px">整页按「正常」一键填满</button>' +
       eqGroupsHTML(s) +
     '</div>' +
@@ -1368,6 +1392,12 @@ function renderForm() {
     if (!n) { toast("还没有上次的数据，先手填一次，之后就记住了"); return; }
     renderForm();
     toast("已按上次数据填了 " + n + " 项，核对后提交");
+  };
+  var stp = document.getElementById("savetpl");
+  if (stp) stp.onclick = function () {
+    var n = tplSaveSpot(S.task, S.spot);
+    if (!n) { toast("这条还没填好的值，先填几项再存"); return; }
+    toast("已存成「" + S.task.name + "」的模板，共 " + n + " 项");
   };
   document.getElementById("quick").onclick = function () {
     s.contents.forEach(function (c) {
@@ -1393,6 +1423,7 @@ function renderForm() {
           b.classList.add("on");
           if (c.right && v !== c.right) b.classList.add("bad");
           var o = getVal(c.rid) || {}; o.v = v; setVal(c.rid, o);
+          refreshProg();
         };
       });
     } else {
@@ -1401,6 +1432,7 @@ function renderForm() {
         var o = getVal(c.rid) || {}; o.v = inp.value; setVal(c.rid, o);
         var num = parseFloat(inp.value);
         inp.style.borderColor = (!isNaN(num) && ((c.upper != null && num > c.upper) || (c.floor != null && num < c.floor))) ? "var(--bad)" : "";
+        refreshProg();
       };
     }
     var rem = box.querySelector("textarea");
@@ -1414,10 +1446,60 @@ function renderForm() {
     };
   });
   restoreForm();
+  refreshProg();
+}
+
+/* 实时刷新「已填 X/Y」、缺项清单、提交按钮文案、缺项标红 */
+function refreshProg() {
+  var t = S.task, s = S.spot;
+  if (!t || !s) return null;
+  var r = checkSpot(t, s);
+  var pct = r.total ? Math.round(r.filled / r.total * 100) : 0;
+  var bar = document.getElementById("progbar");
+  if (bar) {
+    bar.className = "prog" + (r.ok ? "" : " warn");
+    var fill = bar.firstChild;
+    if (fill && fill.style) fill.style.width = pct + "%";
+  }
+  var txt = document.getElementById("progtxt");
+  if (txt) {
+    txt.innerHTML = r.ok
+      ? '已填 <b style="color:#22c55e">' + r.filled + ' / ' + r.total + '</b> 项 · 全部填完，可以提交'
+      : '已填 <b style="color:#f59e0b">' + r.filled + ' / ' + r.total + '</b> 项 · 还差 ' +
+        '<b style="color:#ef4444">' + r.missing.length + '</b> 项，填全才能提交';
+  }
+  var box = document.getElementById("missbox");
+  if (box) {
+    if (r.ok) box.style.display = "none";
+    else {
+      box.style.display = "";
+      box.innerHTML = "<b>还差 " + r.missing.length + " 项没填好，不能提交</b><br>" + h(missBrief(r, 4));
+    }
+  }
+  var mk = {};
+  r.missing.forEach(function (m) { mk[m.i] = 1; });
+  (s.contents || []).forEach(function (c, i) {
+    var el = document.getElementById("it" + i);
+    if (!el) return;
+    if (mk[i]) el.classList.add("miss"); else el.classList.remove("miss");
+  });
+  var sub = document.getElementById("sub");
+  if (sub) {
+    if (r.ok) { sub.textContent = "提交"; sub.classList.remove("block"); }
+    else { sub.textContent = "还差 " + r.missing.length + " 项，填全才能提交"; sub.classList.add("block"); }
+  }
+  return r;
+}
+
+function gotoFirstMiss(r) {
+  if (!r || !r.missing.length) return;
+  var el = document.getElementById("it" + r.missing[0].i);
+  if (el && el.scrollIntoView) el.scrollIntoView({ behavior: "smooth", block: "center" });
 }
 
 function itemHTML(c, i) {
   var saved = getVal(c.rid) || {};
+  var hasMem = !!(tplGet(S.task, c) || memGetByItem(c));
   var body = "";
   if (c.type === 1) {
     body = '<div class="seg">' + (c.enums.length ? c.enums : ["正常", "异常"]).map(function (e) {
@@ -1436,7 +1518,7 @@ function itemHTML(c, i) {
     return '<div class="thumb"><img src="' + src + '"><span data-ph="' + c.rid + '_' + j + '">×</span></div>';
   }).join("");
   return '<div class="item" id="it' + i + '">' +
-    '<div class="nm">' + h(c.title) + '</div>' +
+    '<div class="nm">' + h(c.title) + (hasMem ? '<span class="memtag">上次</span>' : "") + '</div>' +
     '<div class="hint">' + (c.type === 1 ? "选择结果" : ("填数值" + (c.unit ? " · 单位 " + h(c.unit) : ""))) +
       (c.rid == null ? ' · <span style="color:#ef4444">缺 resultId</span>' : "") + '</div>' +
     body +
@@ -1531,12 +1613,13 @@ function buildSpot(t, s) {
   };
 }
 
+/* 提交报文只装「这一次要交的点位」。
+   ⚠️ v1.7 及以前这里是 t.spots.filter(填过任意一项) —— 只要某个点位进去填过几项
+   又退出来，随便提交另一个点位时它也会被一起打包传上去，服务器那边就成了"漏检"。
+   现在只交当前这一条，而且必须整条填满才构造报文。 */
 function buildBody() {
-  var t = S.task;
+  var t = S.task, s = S.spot;
   var now = Date.now();
-  var spots = t.spots
-    .filter(function (s) { return spotDone(t, s) || fillCount(t, s) > 0; })
-    .map(function (s) { return buildSpot(t, s); });
   return {
     operateType: 2,
     userId: (S.sess && (S.sess.emId || S.sess.uid)) || 0,
@@ -1544,17 +1627,22 @@ function buildBody() {
       patrolTaskId: t.patrolTaskId,
       startDateTime: t._start || now - 600000,
       endDateTime: now,
-      spots: spots
+      spots: [buildSpot(t, s)]
     }
   };
 }
 
 function doSubmit() {
   var t = S.task, s = S.spot;
-  var missing = s.contents.filter(function (c) {
-    var v = getVal(c.rid) || {}; return !(v.v !== undefined && v.v !== "");
-  });
-  if (missing.length) { toast("还有 " + missing.length + " 项没填，比如「" + missing[0].title + "」"); return; }
+  /* 硬闸门：一项不合格就不许提交 */
+  var r = checkSpot(t, s);
+  if (!r.ok) {
+    refreshProg();
+    gotoFirstMiss(r);
+    toast("还差 " + r.missing.length + " 项没填好，不能提交");
+    log("✕ 拦住提交：本条点位 " + r.missing.length + " 项不合格 —— " + missBrief(r, 6));
+    return;
+  }
   var photoCount = 0;
   Object.keys(S.photos || {}).forEach(function (k) { photoCount += (S.photos[k] || []).length; });
   if (photoCount && !confirm("这次拍了 " + photoCount + " 张照片。照片上传接口还没抓到，这次提交只带巡检结果，照片留在手机里。\n\n现在提交吗？")) return;
@@ -1693,77 +1781,329 @@ function todayKey() {
   return d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate());
 }
 
-/* ---------------- 上次填写的数据 ---------------- */
-function itemFp(c) { return (c.title || "") + "|" + c.type + "|" + (c.unit || ""); }
+/* ---------------- 逐项硬校验（提交前的闸门） ----------------
+   一条点位里每一项都必须填好才允许提交，缺一项整单拦下，绝不半截上传。
+   合格判定：选择项必须是服务器下发的选项之一；数值项必须是数字且在上下限内。 */
 function dkeyOf(t, s) { return "d" + t.patrolTaskId + "_" + s.patrolSpotId; }
+
+function valOf(t, s, c) {
+  var d = S.drafts[dkeyOf(t, s)] || {};
+  return d[c.rid] || {};
+}
+
+/* 空串 = 合格；否则返回原因（中文，直接显示给用户） */
+function checkOne(t, s, c) {
+  if (!c || c.rid == null) return "服务器没下发这一项的 ID";
+  var v = valOf(t, s, c);
+  var raw = (v.v === undefined || v.v === null) ? "" : String(v.v).trim();
+  if (!raw) return "没填";
+  if (c.type === 1) {
+    if (c.enums && c.enums.length && c.enums.indexOf(raw) < 0) return "选项不在服务器给的范围内";
+    return "";
+  }
+  var num = Number(raw);
+  if (isNaN(num)) return "不是有效数字";
+  if (c.floor != null && c.floor !== "" && num < Number(c.floor)) return "小于下限 " + c.floor;
+  if (c.upper != null && c.upper !== "" && num > Number(c.upper)) return "超过上限 " + c.upper;
+  return "";
+}
+
+/* 整条点位校验 → {ok, total, filled, missing:[{i,title,why,eq}]} */
+function checkSpot(t, s) {
+  var cs = (s && s.contents) || [];
+  var r = { ok: false, total: cs.length, filled: 0, missing: [] };
+  cs.forEach(function (c, i) {
+    var why = checkOne(t, s, c);
+    if (why) r.missing.push({ i: i, title: c.title || ("第 " + (i + 1) + " 项"), why: why, eq: c.eqName || "" });
+    else r.filled++;
+  });
+  r.ok = cs.length > 0 && r.missing.length === 0;
+  return r;
+}
+
+function missBrief(r, max) {
+  max = max || 3;
+  var a = r.missing.slice(0, max).map(function (m) {
+    return "「" + (m.eq ? m.eq + " · " : "") + m.title + "」" + m.why;
+  });
+  var more = r.missing.length > max ? "…等共 " + r.missing.length + " 项" : "";
+  return a.join("、") + more;
+}
+
+function countFilled(t, s) { return checkSpot(t, s).filled; }
+
+/* ---------------- 上次填写的数据（逐项记忆） ----------------
+   指纹 = 检查项名称 + 类型 + 单位 + 所属设备 + 选项集合。
+   设备这一维必须带：同一点位里多台设备都有「外观」这类同名项，
+   不带设备就会把一台设备的值串到所有设备上。 */
+function itemFp(c) {
+  var eq = c.eqCode || c.eqName || (c.eqId != null ? ("#" + c.eqId) : "");
+  return [String(c.title || "").trim(), "t" + c.type,
+          String(c.unit || "").trim(), String(eq).trim(),
+          (c.enums || []).join("/")].join("§");
+}
+/* v1.7 及以前的老指纹，读的时候兜底，免得升级后旧记忆全丢 */
+function itemFpOld(c) { return (c.title || "") + "|" + c.type + "|" + (c.unit || ""); }
 
 function memGetByItem(c) {
   var a = S.mem[c.rid];
   if (a && a.v !== undefined && String(a.v) !== "") return a;
   var b = S.memFp[itemFp(c)];
   if (b && b.v !== undefined && String(b.v) !== "") return b;
+  /* 老指纹只给点位级（无设备）的项兜底；有设备的项旧数据本来就串，不再沿用 */
+  if (!c.eqId) {
+    var o = S.memFp[itemFpOld(c)];
+    if (o && o.v !== undefined && String(o.v) !== "") {
+      S.memFp[itemFp(c)] = o;
+      return o;
+    }
+  }
   return null;
 }
 
-function putVal(t, s, rid, v, remark) {
+/* 只改内存，不落盘：批量铺数据时避免几百次写盘 */
+function setValRaw(t, s, rid, v, remark) {
   var k = dkeyOf(t, s);
   if (!S.drafts[k]) S.drafts[k] = {};
   var o = S.drafts[k][rid] || {};
   o.v = v;
   if (remark) o.remark = remark;
   S.drafts[k][rid] = o;
+}
+
+function putVal(t, s, rid, v, remark) {
+  setValRaw(t, s, rid, v, remark);
   LS.set("fp.drafts", S.drafts);
 }
 
-/* 提交成功后，把这一条点位填过的值全部记下来 */
+/* 提交成功后，把这一条点位填过的值逐项记下来（下次每项都能自动填回） */
+function trimMem(obj, max) {
+  var ks = Object.keys(obj || {});
+  if (ks.length <= max) return;
+  ks.sort(function (a, b) { return (obj[b] && obj[b].t || 0) - (obj[a] && obj[a].t || 0); });
+  ks.slice(max).forEach(function (k) { delete obj[k]; });
+}
+
 function memSaveSpot(t, s) {
-  var d = S.drafts[dkeyOf(t, s)] || {}, n = 0;
+  var d = S.drafts[dkeyOf(t, s)] || {}, n = 0, now = Date.now();
   (s.contents || []).forEach(function (c) {
+    if (c.rid == null) return;
     var o = d[c.rid] || {};
-    if (o.v === undefined || String(o.v) === "") return;
-    var rec = { v: o.v, remark: o.remark || "", t: Date.now() };
+    var v = (o.v === undefined || o.v === null) ? "" : String(o.v);
+    if (!v.trim()) return;                    /* 空值绝不记，免得下次把空当"填过" */
+    var rec = { v: v, remark: o.remark || "", t: now };
     S.mem[c.rid] = rec;
     S.memFp[itemFp(c)] = rec;
     n++;
   });
-  /* 只保留最近 600 条，避免越存越大 */
-  var ks = Object.keys(S.mem);
-  if (ks.length > 600) {
-    ks.sort(function (a, b) { return (S.mem[b].t || 0) - (S.mem[a].t || 0); });
-    var keep = {};
-    ks.slice(0, 600).forEach(function (k) { keep[k] = S.mem[k]; });
-    S.mem = keep;
-  }
+  trimMem(S.mem, 800);
+  trimMem(S.memFp, 3000);
   LS.set("fp.mem", S.mem);
   LS.set("fp.memFp", S.memFp);
   return n;
 }
 
-/* 用上次的数据填满一条点位 */
+/* 用上次的数据填满一条点位（只改内存，末尾由调用方统一落盘） */
 function memFillSpot(t, s, onlyEmpty) {
   var n = 0, d = S.drafts[dkeyOf(t, s)] || {};
   (s.contents || []).forEach(function (c) {
+    if (c.rid == null) return;
     if (onlyEmpty) {
       var cur = d[c.rid];
-      if (cur && cur.v !== undefined && String(cur.v) !== "") return;
+      if (cur && cur.v !== undefined && String(cur.v).trim() !== "") return;
     }
-    var m = memGetByItem(c);
+    var m = tplGet(t, c) || memGetByItem(c);   /* 模板优先，其次上次提交记住的值 */
     if (!m) return;
-    putVal(t, s, c.rid, m.v, m.remark);
+    setValRaw(t, s, c.rid, m.v, m.remark);
     n++;
   });
   return n;
 }
 
-function spotFilledBy(t, s) {
-  var d = S.drafts[dkeyOf(t, s)] || {};
-  return (s.contents || []).every(function (c) {
-    var o = d[c.rid];
-    return o && o.v !== undefined && String(o.v) !== "";
-  });
-}
+function spotFilledBy(t, s) { return checkSpot(t, s).ok; }
 
 function memCount() { return Object.keys(S.memFp || {}).length; }
+
+/* 全部点位一次性自动铺上次的数据。
+   任务一刷新（新一轮 ID 下发）就跑一次，所以每一项都是"上次填过什么，这次就填什么"。 */
+function autoFillAll(list) {
+  var it = 0, sp = 0, lack = 0, partial = 0;
+  (list || S.tasks || []).forEach(function (t) {
+    (t.spots || []).forEach(function (s) {
+      var add = memFillSpot(t, s, true);
+      if (add) { it += add; sp++; }
+      var r = checkSpot(t, s);
+      if (r.total && !r.ok) { lack += r.missing.length; if (r.filled) partial++; }
+    });
+  });
+  if (it) LS.set("fp.drafts", S.drafts);
+  S.autoFillInfo = { items: it, spots: sp, lack: lack, partial: partial, at: Date.now() };
+  if (it) log("⚡ 自动填充 " + sp + " 个点位 / " + it + " 项（来自上次填写的数据）");
+  return S.autoFillInfo;
+}
+
+/* ============================================================
+   模板：每个收藏任务一份固定的数据表
+   —— 任务还没下发，也能先把数据填进模板；任务一下发就照模板灌进去。
+   —— 模板按「检查项指纹」存（名称+类型+单位+设备），每轮 ID 变了照样对得上。
+   ============================================================ */
+function saveTpl() { LS.set("fp.tpl", S.tpl); }
+
+function tplOf(t) {
+  if (!t || !t.name) return null;
+  return S.tpl[t.name] || null;
+}
+
+function tplGet(t, c) {
+  var tp = tplOf(t);
+  if (!tp) return null;
+  var o = tp[itemFp(c)];
+  if (o && o.v !== undefined && String(o.v).trim() !== "") return o;
+  return null;
+}
+
+/* 从这条点位当前填好的值生成模板（空值不写进模板） */
+function tplSaveSpot(t, s) {
+  if (!t || !t.name) return 0;
+  var tp = S.tpl[t.name] || (S.tpl[t.name] = {});
+  var d = S.drafts[dkeyOf(t, s)] || {}, n = 0;
+  (s.contents || []).forEach(function (c) {
+    var o = d[c.rid] || {};
+    var v = (o.v === undefined || o.v === null) ? "" : String(o.v).trim();
+    var fp = itemFp(c);
+    if (!v) { delete tp[fp]; return; }
+    tp[fp] = {
+      v: v, remark: o.remark || "", t: Date.now(),
+      title: c.title || "", eq: c.eqName || "", eqCode: c.eqCode || "",
+      type: c.type, unit: c.unit || "", enums: (c.enums || []).join(","),
+      floor: c.floor, upper: c.upper
+    };
+    n++;
+  });
+  saveTpl();
+  return n;
+}
+
+/* 模板 → 一条点位（只填空的） */
+function tplFillSpot(t, s, onlyEmpty) {
+  var n = 0, d = S.drafts[dkeyOf(t, s)] || {};
+  (s.contents || []).forEach(function (c) {
+    if (c.rid == null) return;
+    if (onlyEmpty) {
+      var cur = d[c.rid];
+      if (cur && cur.v !== undefined && String(cur.v).trim() !== "") return;
+    }
+    var m = tplGet(t, c);
+    if (!m) return;
+    setValRaw(t, s, c.rid, m.v, m.remark);
+    n++;
+  });
+  return n;
+}
+
+function tplCount(t) { var tp = tplOf(t); return tp ? Object.keys(tp).length : 0; }
+
+/* 模板编辑页：任务没下发也能编，靠模板里存过的项 + 当前任务的项拼出清单 */
+function tplRows(t) {
+  var tp = tplOf(t) || {};
+  var rows = [], seen = {};
+  /* 先放模板里已经有的项 */
+  Object.keys(tp).forEach(function (fp) {
+    var o = tp[fp];
+    seen[fp] = 1;
+    rows.push({
+      fp: fp, title: o.title || "检查项", eq: o.eq || "", type: o.type,
+      unit: o.unit || "", enums: String(o.enums || "").split(",").filter(Boolean),
+      floor: o.floor, upper: o.upper, v: o.v || ""
+    });
+  });
+  /* 再用当前任务下发的项补齐（第一轮：模板还是空的，就从任务里长出来） */
+  if (t && t.spots) {
+    t.spots.forEach(function (s) {
+      (s.contents || []).forEach(function (c) {
+        var fp = itemFp(c);
+        if (seen[fp]) return;
+        seen[fp] = 1;
+        rows.push({
+          fp: fp, title: c.title, eq: c.eqName || "", type: c.type, unit: c.unit || "",
+          enums: c.enums || [], floor: c.floor, upper: c.upper, v: ""
+        });
+      });
+    });
+  }
+  return rows;
+}
+
+function renderTpl() {
+  var t = S.tplTask;
+  if (!t) { S.page = "fav"; return render(); }
+  var rows = tplRows(t);
+  var body = rows.map(function (r, i) {
+    var ctl;
+    if (r.type === 1 && r.enums.length) {
+      ctl = '<div class="seg">' + r.enums.map(function (e) {
+        var on = String(r.v) === e ? " on" : "";
+        return '<button class="' + on.trim() + '" data-tv="' + i + '" data-val="' + h(e) + '">' + h(e) + '</button>';
+      }).join("") + '</div>';
+    } else {
+      ctl = '<input class="i" id="ti' + i + '" inputmode="decimal" value="' + h(r.v) +
+        '" placeholder="' + (r.floor != null ? ("≥ " + r.floor + " ") : "") + (r.upper != null ? ("≤ " + r.upper) : "填数值") + '">';
+    }
+    return '<div class="item"><div class="nm">' + h(r.title) +
+      (r.eq ? '<span class="memtag">' + h(r.eq) + '</span>' : "") +
+      (r.v ? '<span class="memtag" style="color:#22c55e;border-color:rgba(34,197,94,.4)">已填</span>' : "") +
+      '</div><div class="hint">' + (r.type === 1 ? "选择结果" : "数值" + (r.unit ? " · " + r.unit : "")) + '</div>' +
+      ctl + '</div>';
+  }).join("");
+
+  app.innerHTML =
+    '<div class="bar"><button class="b" id="back">返回</button>' +
+      '<div class="t" style="font-size:15px">模板 · ' + h(t.name) + '</div></div>' +
+    '<div class="wrap">' +
+      '<div class="info">这里的值就是每轮任务要填的内容。填好存起来，任务一下发就自动灌进对应点位，' +
+        '不用再手填。共 ' + rows.length + ' 项。</div>' +
+      body +
+      '<button class="btn" id="tplSave" style="margin-top:18px">保存模板</button>' +
+      '<button class="btn ghost" id="tplClear">清空模板</button>' +
+    '</div>';
+
+  document.getElementById("back").onclick = function () { S.page = "fav"; S.tplTask = null; render(); };
+  Array.prototype.forEach.call(app.querySelectorAll("[data-tv]"), function (b) {
+    b.onclick = function () {
+      var i = parseInt(b.getAttribute("data-tv"), 10), v = b.getAttribute("data-val");
+      Array.prototype.forEach.call(app.querySelectorAll('[data-tv="' + i + '"]'), function (x) { x.classList.remove("on"); });
+      b.classList.add("on");
+      rows[i].v = v;
+    };
+  });
+  document.getElementById("tplSave").onclick = function () {
+    rows.forEach(function (r, i) {
+      var inp = document.getElementById("ti" + i);
+      if (inp) r.v = inp.value;
+    });
+    var tp = {};
+    rows.forEach(function (r) {
+      var v = String(r.v == null ? "" : r.v).trim();
+      if (!v) return;
+      tp[r.fp] = {
+        v: v, remark: "", t: Date.now(), title: r.title, eq: r.eq, eqCode: r.eq || "",
+        type: r.type, unit: r.unit, enums: (r.enums || []).join(","), floor: r.floor, upper: r.upper
+      };
+    });
+    S.tpl[t.name] = tp;
+    saveTpl();
+    toast("模板已存：" + Object.keys(tp).length + " 项，任务下发就按它自动填");
+    S.page = "fav"; S.tplTask = null; render();
+  };
+  document.getElementById("tplClear").onclick = function () {
+    if (!confirm("清空「" + t.name + "」的模板？清空后要重新填。")) return;
+    delete S.tpl[t.name];
+    saveTpl();
+    toast("已清空");
+    renderTpl();
+  };
+}
+
 
 /* ---------------- 取任务（每轮都现拉） ---------------- */
 function fetchAllTasks() {
@@ -1778,7 +2118,12 @@ function fetchAllTasks() {
           .catch(function () { return null; });
       }));
     });
-  }).then(function (list) { return (list || []).filter(Boolean); });
+  }).then(function (list) {
+    list = (list || []).filter(Boolean);
+    /* 新一轮任务一到，立刻按上次填过的数据把每一项铺好 */
+    try { autoFillAll(list); } catch (e) { log("⚠ 自动填充出错：" + (e.message || e)); }
+    return list;
+  });
 }
 
 /* 收藏项 → 当前这一轮的真实任务（ID 每天会变，所以名字也要能对上） */
@@ -1937,6 +2282,23 @@ function buildBodyFor(t, spots) {
 
 function submitSpots(t, spots, opt) {
   opt = opt || {};
+  /* 硬闸门：一批里只要有一条点位没填全，整单都不发。
+     宁可少交一轮，也不许把半截数据传上去变成漏检。 */
+  var bad = [];
+  (spots || []).forEach(function (s) {
+    var r = checkSpot(t, s);
+    if (!r.ok) bad.push({ s: s, r: r });
+  });
+  if (bad.length) {
+    var msg = bad.slice(0, 3).map(function (b) {
+      return "「" + (b.s.name || "点位") + "」还差 " + b.r.missing.length + " 项（" + missBrief(b.r, 2) + "）";
+    }).join("；");
+    var err = new Error("数据没填全，已拦下未提交：" + msg + (bad.length > 3 ? " 等 " + bad.length + " 条" : ""));
+    err.incomplete = bad;
+    log("✕ " + err.message);
+    if (!opt.silent) toast("有 " + bad.length + " 条点位没填全，已拦下，什么都没提交");
+    return Promise.reject(err);
+  }
   var body = buildBodyFor(t, spots);
   S.lastBody = body;
   if (!opt.silent) toast("正在提交…");
@@ -1969,20 +2331,36 @@ function quickSubmitFav(i) {
   if (!todo.length) { toast("这一轮已经全部提交过了"); return; }
 
   todo.forEach(function (s) { memFillSpot(t, s, true); });
-  var ready = todo.filter(function (s) { return spotFilledBy(t, s); });
+  LS.set("fp.drafts", S.drafts);
+  /* 逐项校验：只有整条填满的点位才进提交队列 */
+  var ready = [], lack = [];
+  todo.forEach(function (s) {
+    var r = checkSpot(t, s);
+    if (r.ok) ready.push(s);
+    else lack.push({ s: s, r: r });
+  });
 
   if (!ready.length) {
-    toast("还没有上次的数据，先进去填一次");
+    var one = lack[0];
+    var tail = one ? ("（「" + (one.s.name || "点位") + "」还差 " + one.r.missing.length + " 项）") : "";
+    toast("这些点位还没填全，不能提交" + tail);
+    log("✕ 一键提交被拦下：" + lack.map(function (x) {
+      return (x.s.name || "点位") + " 缺 " + x.r.missing.length + " 项（" + missBrief(x.r, 2) + "）";
+    }).join("；"));
     S.task = t;
-    S.spot = todo[0];
+    S.spot = (one ? one.s : todo[0]);
     S.formFrom = "fav";
     S.page = "form";
     render();
     return;
   }
-  var miss = todo.length - ready.length;
   var msg = "按上次填写的数据提交 " + ready.length + " 个点位？";
-  if (miss) msg += "\n另有 " + miss + " 个点位缺上次数据，这次先不交。";
+  if (lack.length) {
+    msg += "\n\n另有 " + lack.length + " 个点位没填全，这次一律不交：\n" +
+      lack.slice(0, 4).map(function (x) {
+        return "· " + (x.s.name || "点位") + " 还差 " + x.r.missing.length + " 项（" + missBrief(x.r, 2) + "）";
+      }).join("\n") + (lack.length > 4 ? "\n· …等 " + lack.length + " 个" : "");
+  }
   msg += "\n\n（温湿度这类数值也会沿用上次的，需要改就先点「看点位」进去改）";
   if (!confirm(msg)) return;
 
@@ -2012,7 +2390,7 @@ function describeAuto(r) {
   if (r.ok) p.push("成功 " + r.ok + " 个点位");
   if (r.tasks) p.push(r.tasks + " 个任务");
   if (r.skip) p.push("跳过 " + r.skip);
-  if (r.noMem) p.push(r.noMem + " 个缺上次数据");
+  if (r.noMem) p.push(r.noMem + " 个点位没填全未提交" + (r.lackItems ? "（共缺 " + r.lackItems + " 项）" : ""));
   if (r.msg) p.push(r.msg);
   if (!r.ok && !r.msg) p.push("这一轮没有要交的点位");
   return (r.trigger ? r.trigger + " · " : "") + p.join(" · ");
@@ -2029,7 +2407,7 @@ function runAutoAll(trigger, retried) {
     return Promise.resolve(null);
   }
   S.autoBusy = true;
-  var res = { at: Date.now(), trigger: trigger || "", ok: 0, skip: 0, noMem: 0, tasks: 0, msg: "" };
+  var res = { at: Date.now(), trigger: trigger || "", ok: 0, skip: 0, noMem: 0, lackItems: 0, tasks: 0, msg: "" };
 
   return fetchAllTasks().then(function (list) {
     S.tasks = list;
@@ -2037,13 +2415,18 @@ function runAutoAll(trigger, retried) {
     (S.favTasks || []).forEach(function (f) {
       var t = favMatch(f, list);
       if (!t) { res.skip++; return; }
-      var todo = t.spots.filter(function (s) { return !spotDone(t, s); });
+      var todo = t.spots.filter(function (s) { return S.auto.re || !spotDone(t, s); });
       if (!todo.length) return;
       var ready = [];
       todo.forEach(function (s) {
         memFillSpot(t, s, true);
-        if (spotFilledBy(t, s)) ready.push(s);
-        else res.noMem++;
+        var r = checkSpot(t, s);
+        if (r.ok) ready.push(s);
+        else {
+          res.noMem++;
+          res.lackItems = (res.lackItems || 0) + r.missing.length;
+          log("· 少填未交：" + (s.name || "点位") + " 还差 " + r.missing.length + " 项（" + missBrief(r, 3) + "）");
+        }
       });
       if (ready.length) jobs.push({ t: t, spots: ready });
     });
@@ -2140,7 +2523,16 @@ function drawAutoBox() {
     '<div class="row"><h3>全自动提交</h3>' +
       '<span class="tag ' + (a.on ? 'ok' : '') + '">' + (a.on ? '定时已开' : '定时关着') + '</span></div>' +
     '<div class="dim" style="margin-top:6px">收藏里的点位不用点进去，按上次填过的数据自动铺满再提交。已记住 <b style="color:#f59e0b">' +
-      memCount() + '</b> 项。</div>' +
+      memCount() + '</b> 项。没填全的一律不提交。</div>' +
+    (function () {
+      var re = !!S.auto.re;
+      return '<div style="display:flex;align-items:center;justify-content:space-between;margin-top:12px;gap:10px">' +
+        '<div><div style="font-size:14px">已交过的点位也重交</div>' +
+        '<div class="dim" style="margin-top:2px">用来把之前漏检的点位用完整数据补一遍</div></div>' +
+        '<button class="btn ' + (re ? '' : 'ghost') + '" id="reBtn" style="width:auto;margin:0;padding:9px 15px;font-size:13px">' +
+          (re ? '已开' : '关着') + '</button>' +
+      '</div>';
+    })() +
     '<button class="btn" id="autoNow" style="margin-top:12px">立即全部提交（用上次数据）</button>' +
     '<div class="dim" style="margin-top:14px">定时自动提交</div>' +
     '<div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px">' + chips + '</div>' +
@@ -2185,6 +2577,13 @@ function drawAutoBox() {
       saveAuto(); drawAutoBox();
     };
   });
+
+  var reBtn = document.getElementById("reBtn");
+  if (reBtn) reBtn.onclick = function () {
+    S.auto.re = !S.auto.re;
+    saveAuto(); drawAutoBox();
+    toast(S.auto.re ? "已开：已交过的点位也会用完整数据重交一遍" : "只交还没交过的点位");
+  };
 
   document.getElementById("awakeBtn").onclick = function () {
     var on = !LS.get("fp.awake", false);
@@ -2264,9 +2663,12 @@ function drawFav() {
   fs.forEach(function (f, i) {
     var t = favMatch(f, S.tasks);
     var total = t ? t.spots.length : 0;
-    var can = t ? t.spots.filter(function (s) { return !spotDone(t, s); }).length : 0;
-    var cls = !t ? "" : (can ? "todo" : "ok");
-    var state = !t ? "未到这一轮" : (can ? "待填 " + can + "/" + total : "本轮已完成");
+    var canSpots = t ? t.spots.filter(function (s) { return !spotDone(t, s); }) : [];
+    var can = canSpots.length;
+    var ready = canSpots.filter(function (s) { return checkSpot(t, s).ok; }).length;
+    var lackItems = canSpots.reduce(function (a, s) { return a + checkSpot(t, s).missing.length; }, 0);
+    var cls = !t ? "" : (can ? (ready ? "todo" : "bad") : "ok");
+    var state = !t ? "未到这一轮" : (can ? ("待填 " + can + "/" + total + (ready ? " · 可自动交 " + ready : "")) : "本轮已完成");
     var tm = timerOf("t:" + f.name);
 
     html += '<div class="card" data-fav="' + i + '">' +
@@ -2275,10 +2677,12 @@ function drawFav() {
       '<div class="dim" style="margin-top:4px">' +
         (t && t.due ? "本轮截止 " + h(fmt(t.due)) : "服务器还没下发这一轮") +
         (t ? ' · ' + total + ' 个点位' : "") +
-        (t ? ' · 上次数据可用 ' + memReadySpots(t) + ' 个' : "") + '</div>' +
+        (t && can ? ' · 能自动填满 ' + ready + ' 个' + (lackItems ? ' · 共缺 ' + lackItems + ' 项' : '') : "") + '</div>' +
       '<div class="dim" style="margin-top:6px">⏰ ' +
         (tm && tm.at.length ? h(tm.at.join("  ")) + ' 自动提交' : '未设定时') +
-        ' <span style="color:#2f7cf6" data-time="' + i + '">［设置］</span></div>' +
+        ' <span style="color:#2f7cf6" data-time="' + i + '">［设置］</span>' +
+        ' <span style="color:#22c55e" data-tpl="' + i + '">［模板 ' +
+          tplCount({ name: f.name }) + ' 项］</span></div>' +
       '<div class="row" style="margin-top:12px;gap:8px">' +
         '<button class="btn ghost" style="margin:0;flex:1" data-open="' + i + '">' +
           (S.favOpen[f.name] ? "收起点位" : "看点位") + '</button>' +
@@ -2288,11 +2692,13 @@ function drawFav() {
     if (S.favOpen[f.name] && t) {
       html += '<div style="margin-top:12px">' + t.spots.map(function (s, j) {
         var done = spotDone(t, s);
+        var rr = checkSpot(t, s);
         return '<div class="entry" data-s="' + i + "_" + j + '">' +
           '<div class="idx">' + (j + 1) + '</div>' +
           '<div class="main"><div class="nm">' + h(s.name) + '</div>' +
           '<div class="sub">' + h(s.location || "") + ' · ' + (s.contents || []).length + ' 项</div></div>' +
-          '<span class="tag ' + (done ? "ok" : "todo") + '">' + (done ? "已完成" : "可填") + '</span>' +
+          '<span class="tag ' + (done ? "ok" : (rr.ok ? "todo" : "bad")) + '">' +
+            (done ? "已完成" : (rr.ok ? "已填满，可交" : "缺 " + rr.missing.length + " 项")) + '</span>' +
         '</div>';
       }).join("") + '</div>';
     }
@@ -2319,6 +2725,18 @@ function bindFavEvents() {
     b.onclick = function (ev) {
       ev.stopPropagation();
       quickSubmitFav(parseInt(b.getAttribute("data-quick"), 10));
+    };
+  });
+  Array.prototype.forEach.call(box.querySelectorAll("[data-tpl]"), function (b) {
+    b.onclick = function (ev) {
+      ev.stopPropagation();
+      var i = parseInt(b.getAttribute("data-tpl"), 10);
+      var f = S.favTasks[i];
+      if (!f) return;
+      var t = favMatch(f, S.tasks) || { name: f.name, spots: [] };
+      S.tplTask = t;
+      S.page = "tpl";
+      render();
     };
   });
   Array.prototype.forEach.call(box.querySelectorAll("[data-time]"), function (b) {
