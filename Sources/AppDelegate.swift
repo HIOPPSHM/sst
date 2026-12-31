@@ -63,8 +63,21 @@ final class RootController: UIViewController {
         wv.isOpaque = false
         wv.scrollView.contentInsetAdjustmentBehavior = .never
         wv.scrollView.bounces = false
+        wv.translatesAutoresizingMaskIntoConstraints = false
         webView = wv
-        view = wv
+
+        /* 网页从安全区顶端开始，状态栏（时间/信号/电量）不会压在标题栏上；
+           底部同理，提交按钮不会被 home 横条挡住。 */
+        let root = UIView()
+        root.backgroundColor = UIColor(red: 0.043, green: 0.071, blue: 0.125, alpha: 1)
+        root.addSubview(wv)
+        NSLayoutConstraint.activate([
+            wv.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            wv.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            wv.topAnchor.constraint(equalTo: root.safeAreaLayoutGuide.topAnchor),
+            wv.bottomAnchor.constraint(equalTo: root.safeAreaLayoutGuide.bottomAnchor),
+        ])
+        view = root
     }
 
     override func viewDidLoad() {
