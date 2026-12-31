@@ -56,6 +56,10 @@ input.i:focus,textarea.i:focus{border-color:var(--pri)}
 .seg button.on{border-color:var(--pri);background:rgba(47,124,246,.15);color:#cfe0ff;font-weight:600}
 .seg button.on.bad{border-color:var(--bad);background:rgba(239,68,68,.15);color:#ffd0d0}
 .item{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:10px}
+.eqhead{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:16px 0 8px;padding:7px 11px;
+  background:rgba(47,124,246,.1);border-left:3px solid var(--pri);border-radius:0 8px 8px 0;
+  font-size:13px;font-weight:600;color:#cfe0fb}
+.eqhead:first-child{margin-top:0}
 .item .nm{font-size:15px;font-weight:600;margin-bottom:2px}
 .item .hint{color:var(--dim);font-size:12px;margin-top:4px}
 .footbar{position:sticky;bottom:0;padding:12px 14px calc(12px + env(safe-area-inset-bottom));
@@ -143,51 +147,32 @@ var CFG = {
   deviceId: "12345678",
   appVersion: "1.3.1",
   ua: "client_ios_fm_a/1.3.1 (iPhone; iOS 27.3; Scale/3.00)",
+  clientId: "00000000",
+  clientSecret: "11111111",
   P: {
-    token:      "/oauth2/app/token",                 /* TODO 登录接口 */
-    taskList:   "/m/v3/patrol/getLoginUserTasks",    /* TODO 任务列表 */
-    taskDetail: "/m/v3/patrol/taskDetail",           /* TODO 任务详情：检查项 + patrolTaskSpotResultId */
-    status:     "/m/v3/patrol/status",               /* OK */
-    save:       "/m/v4/patrol/tasks/save",           /* OK */
-    upload:     ""                                    /* TODO 照片上传 */
+    token:      "/oauth2/app/token",                 /* OK 登录 */
+    userInfo:   "/m/v1/user/info",                   /* OK 取 emId（提交用的 userId） */
+    taskList:   "/m/v3/patrol/getLoginUserTasks",    /* OK 任务号数组 */
+    taskDetail: "/m/v3/patrol/taskDetail",           /* OK 检查项 + 下发ID + 点位码 */
+    status:     "/m/v3/patrol/status",               /* OK 点位完成状态 */
+    save:       "/m/v4/patrol/tasks/save",           /* OK 提交 */
+    upload:     ""                                    /* 照片上传仍未抓到，暂不传 */
   }
 };
 
 /* 登录/列表/详情这三条还没抓到包，先按常见地址逐个探，探到就记住，
    下次直接走记住的那条。探测只发到自己填的服务器，不碰别处。 */
 var P_ALT = {
+  /* 三条接口全部已由抓包确认，固定走这一条，不再逐个试探
+     （试探会在服务器上留下一串 404，原版 App 不会那样发） */
   token: [
-    "/oauth2/app/token",
-    "/oauth2/token",
-    "/m/oauth2/token",
-    "/m/v3/oauth2/token",
-    "/m/v3/user/login",
-    "/m/v3/login",
-    "/m/v3/auth/login",
-    "/m/v3/sso/login",
-    "/m/v3/user/token",
-    "/m/v3/auth/token",
-    "/m/v3/user/loginByPassword",
-    "/m/v3/app/login",
-    "/m/v3/common/login",
-    "/m/v3/user/appLogin"
+    "/oauth2/app/token"
   ],
   taskList: [
-    "/m/v3/patrol/getLoginUserTasks",
-    "/m/v3/patrol/myTasks",
-    "/m/v3/patrol/tasks",
-    "/m/v3/patrol/getUserTasks",
-    "/m/v3/patrol/taskList",
-    "/m/v3/patrol/list",
-    "/m/v3/patrol/getTasks"
+    "/m/v3/patrol/getLoginUserTasks"
   ],
   taskDetail: [
-    "/m/v3/patrol/taskDetail",
-    "/m/v3/patrol/getTaskDetail",
-    "/m/v3/patrol/task/detail",
-    "/m/v3/patrol/tasks/detail",
-    "/m/v3/patrol/taskInfo",
-    "/m/v3/patrol/detail"
+    "/m/v3/patrol/taskDetail"
   ]
 };
 
@@ -236,6 +221,7 @@ var S = {
   photos: {},
   logs: [],
   book: LS.get("fp.book", []),      /* 我的点位清单 */
+  doneSet: LS.get("fp.done", {}),   /* 本机记的"已提交"标记，防止重复提交 */
   bookMode: false,                   /* 清单是否处于整理（排序/删除）状态 */
   formFrom: "spots",                 /* 表单从哪进：spots / book */
   pendingTag: ""                     /* 刚粘贴进来待绑定的码 */
@@ -367,16 +353,19 @@ function apiAuto(kind, body) {
 function login(user, pass, server, project) {
   S.cfg.server = (server || "").replace(/\/+$/, "") || CFG.server;
   S.cfg.project = project || CFG.project;
-  /* 多塞几个常见字段名，服务器只认自己那几个，多余的会被忽略 */
-  var form = "app_type=ios&app_version=" + CFG.appVersion +
+  /* 与抓包逐字一致，字段顺序、字段名一个不改：
+     app_type=ios&app_version=1.3.1&client_id=00000000&client_secret=11111111
+     &device_id=12345678&grant_type=password&password=***&username=*** */
+  var cid = S.cfg.clientId || CFG.clientId || "";
+  var csec = S.cfg.clientSecret || CFG.clientSecret || "";
+  var form = "app_type=ios" +
+    "&app_version=" + CFG.appVersion +
+    "&client_id=" + encodeURIComponent(cid) +
+    "&client_secret=" + encodeURIComponent(csec) +
     "&device_id=" + CFG.deviceId +
     "&grant_type=password" +
     "&password=" + encodeURIComponent(pass) +
-    "&passwd=" + encodeURIComponent(pass) +
-    "&username=" + encodeURIComponent(user) +
-    "&account=" + encodeURIComponent(user) +
-    "&mobile=" + encodeURIComponent(user) +
-    "&loginName=" + encodeURIComponent(user);
+    "&username=" + encodeURIComponent(user);
   var h = { "Content-Type": "application/x-www-form-urlencoded", "Accept": "*/*",
             "User-Agent": CFG.ua, "Device-Id": CFG.deviceId, "Device-Type": "ios" };
 
@@ -412,6 +401,13 @@ function login(user, pass, server, project) {
                   ("HTTP " + r.status);
         lastMsg = msg;
         log("✕ " + r.status + " " + path + " — " + msg);
+        /* 登录接口已确认，差客户端参数：给能直接照做的提示 */
+        if (/client_secret|client_id/i.test(msg) && !cid && !csec) {
+          var e1 = new Error("登录接口找到了，就差 App 自带的 client_id / client_secret。" +
+            "点下方【粘贴抓包自动识别】，把登录那条请求贴进来，我自动取出来。");
+          e1.needClient = true;
+          throw e1;
+        }
         /* 这是真接口，只是账号/参数不对，直接报出来，别乱试到锁号 */
         if (r.status === 400 || r.status === 401 || r.status === 422) {
           throw new Error(msg);
@@ -424,11 +420,13 @@ function login(user, pass, server, project) {
         token: t,
         refresh: (j.data && j.data.refresh_token) || j.refresh_token || "",
         uid: (j.data && (j.data.userId || j.data.user_id || j.data.id)) || j.userId || 0,
+        emId: 0,
         exp: Date.now() + (((j.data && j.data.expires_in) || j.expires_in || 7200) - 120) * 1000
       };
       LS.set("fp.sess", S.sess);
       S.cfg.user = user; S.cfg.pass = pass; LS.set("fp.cfg", S.cfg);
       log("✓ 登录成功（" + path + "）");
+      return loadUserInfo();
     });
   }
   return Promise.resolve().then(function () { return attempt(0); });
@@ -436,9 +434,29 @@ function login(user, pass, server, project) {
 
 
 function useToken(token, uid) {
-  S.sess = { token: token.trim(), uid: uid || 0, exp: Date.now() + 7 * 86400000 };
+  S.sess = { token: token.trim(), uid: uid || 0, emId: 0, exp: Date.now() + 7 * 86400000 };
   LS.set("fp.sess", S.sess);
   log("✓ 已填入 token");
+  return loadUserInfo();
+}
+
+/* 登录后取一次用户信息。
+   关键：提交报文里的 userId 用的是 emId（例如 40635），
+   不是登录返回的 userId（例如 11891421）。这两个不是一个东西，混了服务器不认。 */
+function loadUserInfo() {
+  if (!S.sess || !S.sess.token) return Promise.resolve(null);
+  return api(CFG.P.userInfo, {}).then(function (d) {
+    d = d || {};
+    if (d.emId != null) S.sess.emId = d.emId;
+    if (d.name) S.sess.name = d.name;
+    if (d.userId != null) S.sess.uid = d.userId;
+    LS.set("fp.sess", S.sess);
+    log("✓ 用户信息 " + (d.name || "") + " emId=" + (S.sess.emId || "?"));
+    return d;
+  }).catch(function (e) {
+    log("✕ 用户信息：" + (e.message || e));
+    return null;
+  });
 }
 
 /* ---------------- 数据归一化 ----------------
@@ -450,21 +468,42 @@ function useToken(token, uid) {
    -------------------------------------------- */
 function normTask(d, statusItem) {
   d = d || {};
-  var rawSpots = d.spots || d.patrolSpots || [];
-  var spots = rawSpots.map(function (s, i) {
-    var base = (d.baseSpots || []).filter(function (b) { return b.spotId === s.spotId; })[0] || {};
-    var loc = base.spotLocation || s.spotLocation || s.location || "";
-    var name = base.spotJobName || s.spotJobName || s.spotName || s.spotCode || base.spotCode || ("点位 " + (s.spotId || i));
-    var contents = (s.contents || s.contentsList || s.checks || []).map(function (c) {
-      return normContent(c, s);
+  /* 详情接口的结构（抓包确认）：
+       spots[]        每个点位的 patrolSpotId / spotId / spotJobName，
+                      以及 contents[]（点位级检查项）和 equipments[]（设备及其检查项）
+       baseSpots[]    按 spotId 索引：点位名、位置、nfcTag、qrCode
+       baseContents[] 按 contentId 索引：检查项名称、类型、可选值、上下限
+       baseEquipments[] 按 eqId 索引：设备编号与名称
+     每条检查项真正提交时用的 ID 是 contents[].contentResultId，
+     原版点位表单里显示的项 = 点位级往项 + 各设备项平铺（顺序按 sort）。 */
+  var bySpotId = {}, byContentId = {}, byEqId = {};
+  (d.baseSpots || []).forEach(function (b) { if (b && b.spotId != null) bySpotId[b.spotId] = b; });
+  (d.baseContents || []).forEach(function (c) { if (c && c.contentId != null) byContentId[c.contentId] = c; });
+  (d.baseEquipments || []).forEach(function (e) { if (e && e.eqId != null) byEqId[e.eqId] = e; });
+
+  var spots = (d.spots || []).map(function (s, i) {
+    var b = bySpotId[s.spotId] || {};
+    var contents = [];
+    (s.contents || []).forEach(function (c) {
+      contents.push(normContent(c, byContentId[c.contentId], null));
+    });
+    (s.equipments || []).forEach(function (e) {
+      var be = byEqId[e.eqId] || {};
+      (e.contents || []).forEach(function (c) {
+        contents.push(normContent(c, byContentId[c.contentId], {
+          eqId: e.eqId, eqName: be.name || "", eqCode: be.code || ""
+        }));
+      });
     });
     return {
       patrolSpotId: s.patrolSpotId,
       spotId: s.spotId,
-      name: name,
-      location: loc,
-      code: base.spotCode || s.spotCode || "",
-      equipments: s.equipments || s.exceptionEquipment || [],
+      name: s.spotJobName || b.name || ("点位 " + s.spotId),
+      code: b.name || "",
+      location: b.spotLocation || "",
+      nfc: b.nfcTag || "",
+      qr: b.qrCode || "",
+      equipments: s.equipments || [],
       contents: contents,
       finished: false
     };
@@ -472,28 +511,35 @@ function normTask(d, statusItem) {
   return {
     patrolTaskId: d.patrolTaskId || d.taskId || d.id,
     name: d.taskName || d.patrolTaskName || ("巡检任务 " + (d.patrolTaskId || "")),
-    due: d.dueEndDateTime || d.endDateTime || d.planEndDateTime || 0,
+    due: d.dueEndDateTime || d.endDateTime || 0,
+    start: d.dueStartDateTime || 0,
+    plan: d.planId || 0,
     spots: spots,
     status: statusItem || null
   };
 }
 
-function normContent(c, s) {
-  /* 兼容几种可能的字段名，抓到详情接口后按真实字段收紧 */
-  var rid = c.patrolTaskSpotResultId != null ? c.patrolTaskSpotResultId
-          : (c.resultId != null ? c.resultId : (c.id != null ? c.id : null));
-  var type = c.resultType != null ? c.resultType : (c.type != null ? c.type : (c.selectEnums ? 1 : 0));
+function normContent(c, bc, eq) {
+  bc = bc || {};
+  var type = bc.resultType != null ? bc.resultType : (bc.selectEnums ? 1 : 0);
+  /* 选项之间只用半角逗号分隔；选项文字本身可能带全角逗号
+     （例如「齐全，有效」是**一个**选项，不能拆成两个） */
+  var enums = String(bc.selectEnums || "").split(",").map(function (x) { return x.trim(); })
+    .filter(function (x) { return x; });
   return {
-    rid: rid,
-    title: c.content || c.contentName || c.name || c.checkItem || "",
+    rid: c.contentResultId != null ? c.contentResultId : null,   /* 提交用的 patrolTaskSpotResultId */
+    contentId: c.contentId,
+    title: bc.content || ("检查项 " + c.contentId),
     type: type,                                   /* 1=选择 0=数值 */
-    enums: String(c.selectEnums || c.enums || "").split(/[,，]/).filter(function (x) { return x.trim(); }),
-    right: c.selectRightValue || c.rightValue || "",
-    unit: c.unit || "",
-    floor: (c.inputFloor != null ? c.inputFloor : c.floor),
-    upper: (c.inputUpper != null ? c.inputUpper : c.upper),
-    eqId: c.eqId || (s && s.eqId) || null,
-    raw: c
+    enums: enums,
+    right: bc.selectRightValue || "",
+    def: bc.defaultSelectValue || "",
+    unit: bc.unit || "",
+    floor: bc.inputFloor != null ? bc.inputFloor : null,
+    upper: bc.inputUpper != null ? bc.inputUpper : null,
+    eqId: eq ? eq.eqId : null,
+    eqName: eq ? eq.eqName : "",
+    eqCode: eq ? eq.eqCode : ""
   };
 }
 
@@ -518,6 +564,7 @@ function nextFrame() { return new Promise(function (r) { setTimeout(r, 0); }); }
 function render() {
   if (S.page === "boot") return renderBoot();
   if (S.page === "login") return renderLogin();
+  if (S.page === "paste") return renderPaste();
   if (S.page === "home") return renderHome();
   if (S.page === "spots") return renderSpots();
   if (S.page === "form") return renderForm();
@@ -529,7 +576,11 @@ function render() {
 
 function renderBoot() {
   app.innerHTML = '<div class="loading">加载中…</div>';
-  if (S.sess && S.sess.token) { S.page = "home"; render(); refreshHome(); }
+  if (S.sess && S.sess.token) {
+    S.page = "home"; render();
+    var go = function () { refreshHome(); };
+    if (!S.sess.emId) loadUserInfo().then(go, go); else go();
+  }
   else { S.page = "login"; render(); }
 }
 
@@ -549,17 +600,113 @@ function renderLogin() {
       '<label class="f">服务器地址</label><input class="i" id="s" value="' + h(S.cfg.server) + '">' +
       '<label class="f">项目 ID（current_project）</label><input class="i" id="pj" type="number" value="' + h(S.cfg.project) + '">' +
       '<button class="btn" id="go">登录</button>' +
-      '<button class="btn ghost" id="advanced" style="margin-top:10px">已抓到 access_token，直接填</button>' +
+      '<button class="btn ghost" id="paste" style="margin-top:10px">粘贴抓包自动识别</button>' +
+      '<div class="dim" id="cstat" style="margin-top:10px;text-align:center"></div>' +
       '<div class="dim" style="margin-top:14px;text-align:center">账号密码只存在这台手机上</div>' +
     '</div>';
   document.getElementById("go").onclick = function () { doLogin(); };
   document.getElementById("dbg").onclick = function () { S.page = "preview"; render(); };
-  document.getElementById("advanced").onclick = function () {
-    var t = prompt("把抓包里的 access_token 值贴进来：");
-    if (!t) return;
-    var uid = prompt("user_id（提交报文里的 userId，抓包里有，填 40635 这种数字）：") || 0;
-    useToken(t, parseInt(uid, 10) || 0);
-    S.page = "home"; render(); refreshHome();
+  document.getElementById("paste").onclick = function () { S.page = "paste"; render(); };
+  var cs = document.getElementById("cstat");
+  if (cs) {
+    if (S.cfg.clientId && S.cfg.clientSecret) {
+      cs.innerHTML = "✅ 已带客户端参数（client_id " + h(S.cfg.clientId) + "）";
+      cs.style.color = "#4ade80";
+    } else {
+      cs.innerHTML = "登录要 App 自带的 client_id / client_secret，点上面那行从抓包里取";
+      cs.style.color = "#f59e0b";
+    }
+  }
+}
+
+/* ---------------- 从抓包原文里取参数 ---------------- */
+function grabVal(txt, keys) {
+  for (var i = 0; i < keys.length; i++) {
+    var k = keys[i];
+    var m = txt.match(new RegExp('"name"\\s*:\\s*"' + k + '"\\s*,\\s*"value"\\s*:\\s*"([^"]+)"', "i"));
+    if (m) return m[1];
+    m = txt.match(new RegExp('"' + k + '"\\s*:\\s*"([^"]+)"', "i"));
+    if (m) return m[1];
+    m = txt.match(new RegExp("[?&;\\s\"']" + k + "\\s*[=:]\\s*\"?([A-Za-z0-9._~+/=\\-]{2,400})", "i"));
+    if (m) return m[1];
+  }
+  return "";
+}
+function parseCapture(txt) {
+  var out = { token: "", clientId: "", clientSecret: "", userId: 0 };
+  out.token = grabVal(txt, ["access_token", "accessToken"]);
+  if (!out.token) {
+    var mb = txt.match(/Bearer\s+([A-Za-z0-9._\-]{8,})/i);
+    if (mb) out.token = mb[1];
+  }
+  out.clientId = grabVal(txt, ["client_id", "clientId"]);
+  out.clientSecret = grabVal(txt, ["client_secret", "clientSecret"]);
+  var um = txt.match(/"user_?[iI]d"\s*:\s*"?(\d+)/) || txt.match(/[?&;\s"']user_?[iI]d\s*[=:]\s*"?(\d+)/);
+  if (!um) um = txt.match(/[?&;\s"']uid\s*[=:]\s*"?(\d+)/);
+  out.userId = um ? parseInt(um[1], 10) : 0;
+  return out;
+}
+
+function renderPaste() {
+  app.innerHTML =
+    '<div class="bar"><div class="t">粘贴抓包</div><button class="b dim" id="back">返回</button></div>' +
+    '<div class="wrap">' +
+      '<div class="dim" style="margin-bottom:8px">把抓包里的内容整段贴进来就行（HAR、URL、请求原文都认），' +
+      '自己找 access_token / client_id / client_secret / userId。</div>' +
+      '<textarea class="i" id="ta" style="height:180px;resize:vertical;-webkit-user-select:text" ' +
+        'placeholder="access_token=eyJhbGciOi...&amp;current_project=482 这种整段贴进来"></textarea>' +
+      '<button class="btn" id="parse">识别</button>' +
+      '<div id="res" style="margin-top:12px"></div>' +
+      '<div class="dim" style="margin-top:14px;line-height:1.6">' +
+        '· client_id / client_secret 只出现在<b>登录那条</b>请求里<br>' +
+        '· access_token 在登录之后的<b>任意一条</b>请求里都有（网址上带一个，请求头里还有一个）<br>' +
+        '· 已经有 token 的话，压根不用登录，直接进来填表提交' +
+      '</div>' +
+    '</div>';
+  document.getElementById("back").onclick = function () { S.page = "login"; render(); };
+  document.getElementById("parse").onclick = function () {
+    var txt = (document.getElementById("ta") || {}).value || "";
+    var box = document.getElementById("res");
+    if (!txt.trim()) { box.innerHTML = '<div class="err">先贴点东西进来</div>'; return; }
+    var r = parseCapture(txt);
+    if (!r.token && !r.clientId && !r.clientSecret) {
+      box.innerHTML = '<div class="err">没认出参数。换个来源再贴一次：抓包里那条请求的完整原文或导出文件都行。</div>';
+      return;
+    }
+    var lines = [];
+    if (r.token) lines.push("✅ access_token：" + h(r.token.slice(0, 18)) + "…（" + r.token.length + " 位）");
+    if (r.clientId) lines.push("✅ client_id：" + h(r.clientId));
+    if (r.clientSecret) lines.push("✅ client_secret：" + h(r.clientSecret.slice(0, 8)) + "…（" + r.clientSecret.length + " 位）");
+    if (r.userId) lines.push("✅ userId：" + r.userId);
+    var html = '<div class="card" style="padding:14px;line-height:1.9;font-size:13px">' + lines.join("<br>") + "</div>";
+    if (r.clientId || r.clientSecret) {
+      html += '<button class="btn" id="saveC" style="margin-top:10px">存下客户端参数，回登录页</button>';
+    }
+    if (r.token) {
+      html += '<label class="f">userId（提交要用，抓包里没有就填以前那个）</label>' +
+        '<input class="i" id="uid" type="number" value="' + (r.userId || 40635) + '">' +
+        '<button class="btn" id="useT" style="margin-top:10px">用这个 token 直接进</button>';
+    }
+    box.innerHTML = html;
+    var sc = document.getElementById("saveC");
+    if (sc) sc.onclick = function () {
+      if (r.clientId) S.cfg.clientId = r.clientId;
+      if (r.clientSecret) S.cfg.clientSecret = r.clientSecret;
+      if (r.userId) S.cfg.userId = r.userId;
+      LS.set("fp.cfg", S.cfg);
+      toast("客户端参数已存下");
+      S.page = "login"; render();
+    };
+    var ut = document.getElementById("useT");
+    if (ut) ut.onclick = function () {
+      var uid = parseInt((document.getElementById("uid") || {}).value, 10) || 0;
+      if (r.clientId) S.cfg.clientId = r.clientId;
+      if (r.clientSecret) S.cfg.clientSecret = r.clientSecret;
+      S.cfg.userId = uid;
+      LS.set("fp.cfg", S.cfg);
+      useToken(r.token, uid);
+      S.page = "home"; render(); refreshHome();
+    };
   };
 }
 
@@ -628,11 +775,12 @@ function refreshHome() {
     if (!rows.length) { box.innerHTML = '<div class="empty">当前没有待做的巡检任务</div>'; return; }
     S.tasks = [];
     return Promise.all(rows.map(function (r) {
-      return apiAuto("taskDetail", { taskId: r.id, patrolTaskId: r.id, id: r.id })
+      return apiAuto("taskDetail", { taskId: r.id })
         .then(function (d) { return normTask(d, r.status); })
         .catch(function () { return { patrolTaskId: r.id, name: "巡检任务 " + r.id, spots: [], status: r.status, err: true }; });
     })).then(function (list) {
       S.tasks = list;
+      autoFillBook(list);
       box.innerHTML = list.map(function (t, i) {
         var done = doneCount(t);
         var total = t.spots.length;
@@ -658,6 +806,11 @@ function refreshHome() {
 
 function spotDone(t, s) {
   if (s && s._localDone) return true;
+  /* 提交成功后本地先记一笔：服务器那边的完成状态有延迟，
+     不记的话刚交完回到列表还显示"待巡"，容易重复提交 */
+  if (t && s && t.patrolTaskId != null && s.patrolSpotId != null) {
+    if ((S.doneSet || {})["k" + t.patrolTaskId + "_" + s.patrolSpotId]) return true;
+  }
   if (!t.status || !t.status.patrolSpots) return s.finished;
   var hit = t.status.patrolSpots.filter(function (p) { return p && p.spotId === s.spotId; })[0];
   return hit ? !!hit.finished : s.finished;
@@ -762,6 +915,44 @@ function guessName(code, loc) {
 
 function spotKey(s) { return s.spotId != null ? ("s" + s.spotId) : ("p" + s.patrolSpotId); }
 
+/* 任务详情里本身就带每个点位的 nfcTag / qrCode（服务器下发的原文），
+   所以第一次取回任务后，直接把当天的点位全部铺进「我的点位」，
+   用户根本不用一张一张去扫、去录。已存在的条目不重复加，
+   手动改过的名字也不会被覆盖。 */
+function autoFillBook(list) {
+  list = list || S.tasks || [];
+  if (!list.length) return 0;
+  var added = 0;
+  list.forEach(function (t) {
+    (t.spots || []).forEach(function (s) {
+      var key = spotKey(s);
+      var tagText = s.nfc || s.qr || "";
+      var seg = tagText.split("|").map(function (x) { return x.trim(); });
+      var tag = seg[0] || "";
+      var exists = (S.book || []).some(function (e) {
+        if (e.spotKey && e.spotKey === key) return true;
+        if (e.code && s.code && e.code === s.code) return true;
+        if (e.tag && tag && e.tag === tag) return true;
+        return false;
+      });
+      if (exists) return;
+      if (!tagText && !s.code) return;
+      S.book.push({
+        id: newId(),
+        name: s.name || guessName(s.code, s.location),
+        tag: tag,
+        code: s.code || seg[1] || "",
+        loc: s.location || "",
+        spotKey: key,
+        auto: true
+      });
+      added++;
+    });
+  });
+  if (added) { saveBook(); log("✓ 自动补入 " + added + " 个点位入口"); }
+  return added;
+}
+
 function allSpots() {
   var out = [];
   (S.tasks || []).forEach(function (t) {
@@ -774,24 +965,29 @@ function allSpots() {
 function matchEntry(e) {
   var all = allSpots();
   if (!all.length) return null;
+  /* 同一个点位可能在多个任务里出现，优先挑还没做完的那个 */
+  function pick(list) {
+    if (!list || !list.length) return null;
+    return list.filter(function (x) { return !spotDone(x.t, x.s); })[0] || list[0];
+  }
   if (e && e.spotKey) {
-    var b = all.filter(function (x) { return spotKey(x.s) === e.spotKey; })[0];
+    var b = pick(all.filter(function (x) { return spotKey(x.s) === e.spotKey; }));
     if (b) return b;
   }
   function code(x) { return String((x.s && x.s.code) || "").toLowerCase(); }
   var tag = String((e && e.tag) || "").toLowerCase();
   var cd = String((e && e.code) || "").toLowerCase();
   var nm = String((e && e.name) || "").trim();
-  if (tag) { var a1 = all.filter(function (x) { return code(x) === tag; })[0]; if (a1) return a1; }
+  if (tag) { var a1 = pick(all.filter(function (x) { return code(x) === tag; })); if (a1) return a1; }
   if (cd) {
-    var a2 = all.filter(function (x) { return code(x) === cd; })[0]; if (a2) return a2;
-    var a3 = all.filter(function (x) {
+    var a2 = pick(all.filter(function (x) { return code(x) === cd; })); if (a2) return a2;
+    var a3 = pick(all.filter(function (x) {
       var v = code(x); return v && (v.indexOf(cd) >= 0 || cd.indexOf(v) >= 0);
-    })[0];
+    }));
     if (a3) return a3;
   }
   if (nm) {
-    var a4 = all.filter(function (x) { return String((x.s && x.s.name) || "").indexOf(nm) >= 0; })[0];
+    var a4 = pick(all.filter(function (x) { return String((x.s && x.s.name) || "").indexOf(nm) >= 0; }));
     if (a4) return a4;
   }
   return null;
@@ -1108,15 +1304,34 @@ function fillCount(t, s) {
   return Object.keys(d).filter(function (k) { var v = d[k]; return v && v.v !== undefined && v.v !== ""; }).length;
 }
 
+function eqGroupsHTML(s) {
+  var out = [], lastEq = null;
+  (s.contents || []).forEach(function (c, i) {
+    var eq = c.eqName || "";
+    if (lastEq === null) {
+      if (!eq) out.push('<div class="eqhead">📍 点位检查项</div>');
+      lastEq = eq;
+    } else if (eq !== lastEq) {
+      lastEq = eq;
+      if (eq) out.push('<div class="eqhead">🔧 ' + h(eq) +
+        (c.eqCode ? ' <span class="dim" style="font-weight:400">' + h(c.eqCode) + '</span>' : "") + '</div>');
+    }
+    out.push(itemHTML(c, i));
+  });
+  return out.join("");
+}
+
 function renderForm() {
   var s = S.spot;
+  var eqCount = (s.equipments || []).length;
   app.innerHTML =
     '<div class="bar"><button class="b" id="back">返回</button>' +
       '<div class="t" style="font-size:15px">' + h(s.name) + '</div></div>' +
     '<div class="wrap">' +
-      '<div class="dim" style="margin:-4px 0 10px">' + h(s.location || "") + '</div>' +
+      '<div class="dim" style="margin:-4px 0 10px">' + h(s.location || "") +
+        ' · ' + s.contents.length + ' 个检查项' + (eqCount ? ' · ' + eqCount + ' 台设备' : '') + '</div>' +
       '<button class="btn ghost" id="quick" style="margin:0 0 12px">整页按「正常」一键填满</button>' +
-      s.contents.map(function (c, i) { return itemHTML(c, i); }).join("") +
+      eqGroupsHTML(s) +
     '</div>' +
     '<div class="footbar">' +
       '<button class="btn ghost" id="save" style="flex:1">存草稿</button>' +
@@ -1133,12 +1348,15 @@ function renderForm() {
   document.getElementById("sub").onclick = function () { doSubmit(); };
   document.getElementById("quick").onclick = function () {
     s.contents.forEach(function (c) {
-      if (c.type === 1) {
-        var pick = c.right && c.enums.indexOf(c.right) >= 0 ? c.right : (c.enums[0] || "");
-        if (pick) setVal(c.rid, { v: pick });
-      }
+      if (c.type !== 1 || !c.enums.length) return;
+      /* 优先用原版下发的默认值，其次正确值，最后才取第一个选项 */
+      var pick = "";
+      if (c.def && c.enums.indexOf(c.def) >= 0) pick = c.def;
+      else if (c.right && c.enums.indexOf(c.right) >= 0) pick = c.right;
+      else pick = c.enums[0] || "";
+      if (pick) setVal(c.rid, { v: pick });
     });
-    renderForm(); toast("已按正常值填好，检查一遍再提交");
+    renderForm(); toast("已按原版默认值填好，检查一遍再提交");
   };
 
   s.contents.forEach(function (c, i) {
@@ -1265,11 +1483,13 @@ function pickPhoto(cb) {
 function buildSpot(t, s) {
   var d = S.drafts["d" + t.patrolTaskId + "_" + s.patrolSpotId] || {};
   var now = Date.now();
+  /* 抓包原文里：选择项 resultSelect 有值、resultInput 是空串；
+     数值项相反，resultSelect 是 null、resultInput 是数字字符串。一个字都不能差。 */
   var contents = s.contents.map(function (c) {
     var v = d[c.rid] || {};
     return {
       patrolTaskSpotResultId: c.rid,
-      resultSelect: c.type === 1 ? (v.v || "") : "",
+      resultSelect: c.type === 1 ? (v.v || "") : null,
       resultInput: c.type === 0 ? String(v.v == null ? "" : v.v) : "",
       comment: v.remark || null,
       photoIds: []
@@ -1280,6 +1500,7 @@ function buildSpot(t, s) {
     startDateTime: s._start || now - 60000,
     endDateTime: now,
     finished: true,
+    /* 原版是把这个点位下的每台设备各写一条，status 2 表示无异常 */
     exceptionEquipment: (s.equipments || []).map(function (e) {
       return { eqId: e.eqId, status: 2, desc: null };
     }),
@@ -1295,7 +1516,7 @@ function buildBody() {
     .map(function (s) { return buildSpot(t, s); });
   return {
     operateType: 2,
-    userId: (S.sess && S.sess.uid) || 0,
+    userId: (S.sess && (S.sess.emId || S.sess.uid)) || 0,
     patrolTask: {
       patrolTaskId: t.patrolTaskId,
       startDateTime: t._start || now - 600000,
@@ -1311,6 +1532,9 @@ function doSubmit() {
     var v = getVal(c.rid) || {}; return !(v.v !== undefined && v.v !== "");
   });
   if (missing.length) { toast("还有 " + missing.length + " 项没填，比如「" + missing[0].title + "」"); return; }
+  var photoCount = 0;
+  Object.keys(S.photos || {}).forEach(function (k) { photoCount += (S.photos[k] || []).length; });
+  if (photoCount && !confirm("这次拍了 " + photoCount + " 张照片。照片上传接口还没抓到，这次提交只带巡检结果，照片留在手机里。\n\n现在提交吗？")) return;
   if (!s._start) s._start = Date.now();
 
   var body = buildBody();
@@ -1319,10 +1543,12 @@ function doSubmit() {
     LS.set("fp.drafts", S.drafts);
     s.finished = true;
     s._localDone = true;
+    S.doneSet["k" + t.patrolTaskId + "_" + s.patrolSpotId] = 1;
+    LS.set("fp.done", S.doneSet);
     toast("提交成功，原版 App 里也能看到");
-    S.page = (S.formFrom === "book") ? "book" : "spots";
-    render();
-    if (S.page === "spots") refreshHome();
+    var back = (S.formFrom === "book") ? "book" : "spots";
+    S.page = back; render();
+    if (back === "spots") refreshHome();
   }).catch(function (e) {
     LS.set("fp.drafts", S.drafts);
     S.submitErr = e.message || "提交失败";
@@ -1344,9 +1570,11 @@ function selfCheck() {
          .then(function () { log("✓ 登录接口通"); })
          .catch(function (e) { log("✕ 登录：" + (e.message || e)); throw e; });
   } else {
-    q = q.then(function () { return api(CFG.P.status, { task: [] }); })
-         .then(function () { log("✓ 鉴权正常（status 接口通）"); })
-         .catch(function (e) { log("✕ 鉴权：" + (e.message || e)); });
+    q = q.then(function () { return loadUserInfo(); })
+         .then(function (u) {
+           if (u && u.emId != null) log("✓ 鉴权正常，" + (u.name || "") + " emId=" + u.emId);
+           else log("✕ 鉴权：拿不到用户信息");
+         });
   }
 
   q = q.then(function () {
@@ -1357,10 +1585,18 @@ function selfCheck() {
   });
 
   q = q.then(function (ids) {
-    if (!ids.length) { log("· 没有任务 id，跳过详情探测"); return; }
+    if (!ids.length) { log("· 没有待做任务，跳过详情检查"); return; }
     var id = ids[0];
-    return apiAuto("taskDetail", { taskId: id, patrolTaskId: id, id: id })
-      .then(function (d) { log("✓ 任务详情通（任务 " + id + "）"); })
+    return apiAuto("taskDetail", { taskId: id })
+      .then(function (d) {
+        var t = normTask(d, null);
+        var items = t.spots.reduce(function (a, s) { return a + s.contents.length; }, 0);
+        log("✓ 任务详情通（" + t.name + "，" + t.spots.length + " 个点位、" + items + " 个检查项）");
+        var noRid = t.spots.reduce(function (a, s) {
+          return a + s.contents.filter(function (c) { return c.rid == null; }).length;
+        }, 0);
+        if (noRid) log("✕ 有 " + noRid + " 个检查项缺下发 ID，提交会被拒");
+      })
       .catch(function (e) { log("✕ 任务详情：" + (e.message || e)); });
   });
 
