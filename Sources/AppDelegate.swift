@@ -23,8 +23,11 @@ final class RootController: UIViewController {
     override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
 
     private var webView: WKWebView!
-    /* 这几项同时写进手机本地存储，网页缓存被清也不丢 */
-    private let prefKeys = ["fp.cfg", "fp.sess", "fp.drafts", "fp.book"]
+    /* 这几项同时写进手机本地存储，网页缓存被清也不丢。
+       记忆数据、收藏、定时这些必须一起存，否则清一次缓存全白填。 */
+    private let prefKeys = ["fp.cfg", "fp.sess", "fp.drafts", "fp.book",
+                            "fp.mem", "fp.memFp", "fp.favTasks", "fp.timers",
+                            "fp.auto", "fp.done", "fp.awake"]
 
     private let session: URLSession = {
         let c = URLSessionConfiguration.default
@@ -66,6 +69,9 @@ final class RootController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        if UserDefaults.standard.string(forKey: "pref.fp.awake") == "true" {
+            UIApplication.shared.isIdleTimerDisabled = true
+        }
         guard let url = Bundle.main.url(forResource: "index", withExtension: "html") else {
             NSLog("index.html not found in bundle")
             return
@@ -86,6 +92,11 @@ extension RootController: WKScriptMessageHandler {
                     UserDefaults.standard.removeObject(forKey: "pref." + k)
                 } else {
                     UserDefaults.standard.set(v, forKey: "pref." + k)
+                }
+                /* 定时要准，屏幕不能自己锁上：由页面上的开关控制 */
+                if k == "fp.awake" {
+                    let on = (v == "true" || v == "1")
+                    DispatchQueue.main.async { UIApplication.shared.isIdleTimerDisabled = on }
                 }
             }
             return
