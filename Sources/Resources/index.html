@@ -1,0 +1,1214 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#0b1220">
+<title>巡检助手</title>
+<style>
+:root{
+  --bg:#0b1220; --card:#141d2e; --card2:#1a2438; --line:#233049;
+  --txt:#e8eef9; --dim:#8fa0bd; --pri:#2f7cf6; --ok:#22c55e; --warn:#f59e0b; --bad:#ef4444;
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%}
+body{
+  background:var(--bg);color:var(--txt);
+  font:15px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Helvetica Neue",Arial,sans-serif;
+  padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom);
+}
+#app{min-height:100%;display:flex;flex-direction:column}
+.bar{
+  position:sticky;top:0;z-index:10;display:flex;align-items:center;gap:10px;
+  padding:12px 14px;background:rgba(11,18,32,.92);backdrop-filter:blur(12px);
+  border-bottom:1px solid var(--line);
+}
+.bar .t{font-size:17px;font-weight:600;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bar .b{border:0;background:transparent;color:var(--pri);font-size:15px;padding:6px 4px}
+.bar .b.dim{color:var(--dim)}
+.wrap{padding:14px;flex:1}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:12px}
+.card:active{background:var(--card2)}
+.card h3{margin:0 0 6px;font-size:16px;font-weight:600}
+.row{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.dim{color:var(--dim);font-size:13px}
+.mono{font-family:ui-monospace,Menlo,monospace;font-size:12px;color:var(--dim);word-break:break-all}
+.tag{font-size:11px;padding:2px 8px;border-radius:99px;border:1px solid var(--line);color:var(--dim)}
+.tag.ok{color:var(--ok);border-color:rgba(34,197,94,.4);background:rgba(34,197,94,.08)}
+.tag.todo{color:var(--warn);border-color:rgba(245,158,11,.4);background:rgba(245,158,11,.08)}
+.tag.bad{color:var(--bad);border-color:rgba(239,68,68,.4);background:rgba(239,68,68,.08)}
+label.f{display:block;margin:14px 0 6px;color:var(--dim);font-size:13px}
+input.i,textarea.i,select.i{
+  width:100%;padding:13px 14px;border-radius:12px;border:1px solid var(--line);
+  background:#101a2b;color:var(--txt);font-size:16px;outline:none;
+}
+input.i:focus,textarea.i:focus{border-color:var(--pri)}
+.btn{width:100%;padding:15px;border-radius:14px;border:0;background:var(--pri);color:#fff;
+  font-size:16px;font-weight:600;margin-top:18px}
+.btn:active{opacity:.85}
+.btn.ghost{background:#1b2537;border:1px solid var(--line);color:var(--txt)}
+.btn[disabled]{opacity:.5}
+.seg{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+.seg button{flex:1 1 30%;min-width:88px;padding:11px 8px;border-radius:11px;border:1px solid var(--line);
+  background:#101a2b;color:var(--dim);font-size:15px}
+.seg button.on{border-color:var(--pri);background:rgba(47,124,246,.15);color:#cfe0ff;font-weight:600}
+.seg button.on.bad{border-color:var(--bad);background:rgba(239,68,68,.15);color:#ffd0d0}
+.item{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:10px}
+.item .nm{font-size:15px;font-weight:600;margin-bottom:2px}
+.item .hint{color:var(--dim);font-size:12px;margin-top:4px}
+.footbar{position:sticky;bottom:0;padding:12px 14px calc(12px + env(safe-area-inset-bottom));
+  background:rgba(11,18,32,.94);backdrop-filter:blur(12px);border-top:1px solid var(--line);
+  display:flex;gap:10px}
+.footbar .btn{margin-top:0}
+.thumbs{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.thumb{position:relative;width:64px;height:64px;border-radius:10px;overflow:hidden;border:1px solid var(--line)}
+.thumb img{width:100%;height:100%;object-fit:cover}
+.thumb span{position:absolute;top:0;right:0;background:rgba(0,0,0,.6);color:#fff;width:18px;height:18px;
+  border-radius:0 0 0 8px;font-size:12px;line-height:18px;text-align:center}
+.addph{width:64px;height:64px;border-radius:10px;border:1px dashed var(--line);color:var(--dim);
+  display:flex;align-items:center;justify-content:center;font-size:12px;text-align:center}
+.toast{position:fixed;left:50%;bottom:90px;transform:translateX(-50%);max-width:80%;
+  background:rgba(20,29,46,.98);border:1px solid var(--line);color:var(--txt);
+  padding:11px 16px;border-radius:12px;font-size:14px;opacity:0;transition:.25s;pointer-events:none;z-index:99}
+.toast.show{opacity:1}
+.empty{text-align:center;color:var(--dim);padding:60px 20px;font-size:14px}
+.loading{text-align:center;color:var(--dim);padding:40px}
+.err{background:rgba(239,68,68,.1);border:1px solid rgba(239,68,68,.35);color:#ffc9c9;
+  padding:12px 14px;border-radius:12px;font-size:14px;margin-bottom:12px;white-space:pre-wrap}
+.info{background:rgba(47,124,246,.1);border:1px solid rgba(47,124,246,.35);color:#cfe0ff;
+  padding:12px 14px;border-radius:12px;font-size:13px;margin-bottom:12px;white-space:pre-wrap}
+pre.json{background:#0e1727;border:1px solid var(--line);border-radius:12px;padding:12px;
+  font-size:11px;line-height:1.45;overflow:auto;max-height:52vh;color:#a9c0e0}
+.logline{font-size:11px;color:var(--dim);font-family:ui-monospace,Menlo,monospace;
+  padding:4px 0;border-bottom:1px solid rgba(35,48,73,.6);word-break:break-all}
+/* ---- 点位清单 ---- */
+.tabbar{position:fixed;left:0;right:0;bottom:0;z-index:20;display:flex;
+  background:rgba(11,18,32,.96);backdrop-filter:blur(14px);border-top:1px solid var(--line);
+  padding-bottom:env(safe-area-inset-bottom)}
+.tabbar button{flex:1;border:0;background:transparent;color:var(--dim);font-size:11px;
+  padding:9px 0 8px;display:flex;flex-direction:column;align-items:center;gap:2px}
+.tabbar button .ic{font-size:19px;line-height:1}
+.tabbar button.on{color:var(--pri)}
+.padbot{padding-bottom:calc(74px + env(safe-area-inset-bottom))}
+.entry{background:var(--card);border:1px solid var(--line);border-radius:14px;
+  padding:12px 14px;margin-bottom:10px;display:flex;gap:10px;align-items:flex-start}
+.entry .idx{width:26px;height:26px;flex:0 0 26px;border-radius:8px;background:#1b2537;
+  color:var(--dim);font-size:12px;display:flex;align-items:center;justify-content:center}
+.entry .main{flex:1;min-width:0}
+.entry .nm{font-size:15px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.entry .sub{color:var(--dim);font-size:12px;margin-top:3px;overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap}
+.entry .ops{display:flex;flex-direction:column;gap:6px;align-items:flex-end}
+.entry .ops button{border:1px solid var(--line);background:#101a2b;color:var(--dim);
+  font-size:12px;padding:5px 9px;border-radius:9px}
+.entry .ops button.del{color:#ffb4b4;border-color:rgba(239,68,68,.4)}
+.entry.moving{opacity:.92}
+.chips{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 12px}
+.chip{font-size:12px;padding:5px 10px;border-radius:99px;border:1px solid var(--line);
+  color:var(--dim);background:#101a2b}
+.chip.ok{color:var(--ok);border-color:rgba(34,197,94,.45);background:rgba(34,197,94,.1)}
+.chip.bad{color:#ffb4b4;border-color:rgba(239,68,68,.45);background:rgba(239,68,68,.1)}
+.mask{position:fixed;inset:0;z-index:60;background:rgba(3,7,14,.72);display:flex;
+  align-items:flex-end}
+.sheet{width:100%;max-height:86vh;overflow:auto;background:var(--card);
+  border-radius:18px 18px 0 0;border-top:1px solid var(--line);
+  padding:16px 16px calc(18px + env(safe-area-inset-bottom))}
+.sheet h3{margin:0 0 12px;font-size:16px}
+.kv{display:flex;gap:8px;font-size:13px;padding:5px 0;border-bottom:1px solid rgba(35,48,73,.5)}
+.kv .k{color:var(--dim);flex:0 0 62px}
+.kv .v{flex:1;word-break:break-all;font-family:ui-monospace,Menlo,monospace;font-size:12px}
+</style>
+</head>
+<body>
+<div id="app"></div>
+<div class="toast" id="toast"></div>
+<script>
+"use strict";
+
+/* ============================================================
+   接口配置
+   —— 已确认（来自抓包 Stream-2026-12-31 08:11:42.har）
+      POST /m/v3/patrol/status        任务状态
+      POST /m/v4/patrol/tasks/save    提交巡检结果
+      鉴权: URL 上的 access_token + 头 Authorization: Bearer <token>
+      公共参数: current_project=482  i18n=zh_CN
+      设备头: Device-Id / Device-Type: ios / UA: client_ios_fm_a/1.3.1
+   —— 待确认（抓包未覆盖，见 TODO）
+   ============================================================ */
+var CFG = {
+  server: "https://wx.shdhwy.com",
+  project: 482,
+  deviceId: "12345678",
+  appVersion: "1.3.1",
+  ua: "client_ios_fm_a/1.3.1 (iPhone; iOS 27.3; Scale/3.00)",
+  P: {
+    token:      "/oauth2/app/token",                 /* TODO 登录接口 */
+    taskList:   "/m/v3/patrol/getLoginUserTasks",    /* TODO 任务列表 */
+    taskDetail: "/m/v3/patrol/taskDetail",           /* TODO 任务详情：检查项 + patrolTaskSpotResultId */
+    status:     "/m/v3/patrol/status",               /* OK */
+    save:       "/m/v4/patrol/tasks/save",           /* OK */
+    upload:     ""                                    /* TODO 照片上传 */
+  }
+};
+
+/* ---------------- 本地存储 ----------------
+   先读网页存储；App 外壳另外把这几项存在手机本地（window.__prefs），
+   网页缓存被清掉也能读回来。写入时两边都写。 */
+var LS = {
+  get: function (k, d) {
+    try {
+      if (window.__prefs && Object.prototype.hasOwnProperty.call(window.__prefs, k)) {
+        return JSON.parse(window.__prefs[k]);
+      }
+    } catch (e) {}
+    try { var v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; }
+  },
+  set: function (k, v) {
+    var s;
+    try { s = JSON.stringify(v); } catch (e) { return; }
+    try { localStorage.setItem(k, s); } catch (e) {}
+    try {
+      if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.store) {
+        window.webkit.messageHandlers.store.postMessage({ key: k, value: s });
+        if (window.__prefs) window.__prefs[k] = s;
+      }
+    } catch (e) {}
+  },
+  del: function (k) {
+    try { localStorage.removeItem(k); } catch (e) {}
+    try {
+      if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.store) {
+        window.webkit.messageHandlers.store.postMessage({ key: k, value: "" });
+      }
+      if (window.__prefs) delete window.__prefs[k];
+    } catch (e) {}
+  }
+};
+
+var S = {
+  cfg: LS.get("fp.cfg", { server: CFG.server, project: CFG.project, user: "", pass: "", token: "" }),
+  sess: LS.get("fp.sess", null),
+  page: "boot",
+  tasks: [],
+  task: null,
+  spot: null,
+  drafts: LS.get("fp.drafts", {}),
+  photos: {},
+  logs: [],
+  book: LS.get("fp.book", []),      /* 我的点位清单 */
+  bookMode: false,                   /* 清单是否处于整理（排序/删除）状态 */
+  formFrom: "spots",                 /* 表单从哪进：spots / book */
+  pendingTag: ""                     /* 刚粘贴进来待绑定的码 */
+};
+
+/* ---------------- 原生桥 / fetch ---------------- */
+var _cb = {}, _seq = 0;
+window.__apiReply = function (res) {
+  var f = _cb[res.id];
+  if (!f) return;
+  delete _cb[res.id];
+  f(res);
+};
+function nativePost(payload) {
+  return new Promise(function (resolve) {
+    var id = "r" + (++_seq);
+    _cb[id] = resolve;
+    payload.id = id;
+    window.webkit.messageHandlers.api.postMessage(payload);
+  });
+}
+function http(method, url, headers, body) {
+  if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.api) {
+    return nativePost({ method: method, url: url, headers: headers || {}, body: body || "" });
+  }
+  return fetch(url, { method: method, headers: headers || {}, body: body || undefined })
+    .then(function (r) {
+      return r.text().then(function (t) { return { ok: true, status: r.status, body: t }; });
+    })
+    .catch(function (e) { return { ok: false, error: String(e && e.message || e) }; });
+}
+
+/* ---------------- 请求封装 ---------------- */
+function qs() {
+  return "current_project=" + encodeURIComponent(S.cfg.project) + "&i18n=zh_CN" +
+         "&access_token=" + encodeURIComponent(S.sess.token);
+}
+function hdr(json) {
+  var h = {
+    "Accept": "*/*",
+    "Device-Id": CFG.deviceId,
+    "Device-Type": "ios",
+    "User-Agent": CFG.ua,
+    "Accept-Language": "zh-Hans-CN;q=1, en-CN;q=0.9"
+  };
+  if (json) h["Content-Type"] = "application/json";
+  if (S.sess && S.sess.token) h["Authorization"] = "Bearer " + S.sess.token;
+  return h;
+}
+function log(m) {
+  S.logs.unshift(new Date().toTimeString().slice(0, 8) + "  " + m);
+  if (S.logs.length > 40) S.logs.pop();
+}
+
+function api(path, body) {
+  var url = S.cfg.server.replace(/\/+$/, "") + path + "?" + qs();
+  var payload = (body === undefined || body === null) ? "" : JSON.stringify(body);
+  log("→ " + path);
+  return http("POST", url, hdr(true), payload).then(function (r) {
+    if (!r.ok) { log("✕ 网络错误 " + (r.error || "")); throw new Error("网络不通：" + (r.error || "")); }
+    if (r.status === 401 || r.status === 403) { log("✕ " + r.status); throw new Error("登录已过期，请重新登录"); }
+    var j;
+    try { j = JSON.parse(r.body); } catch (e) { log("✕ 非 JSON (" + r.status + ")"); throw new Error("服务器返回无法解析（" + r.status + "）"); }
+    if (j && j.code && j.code !== 200) { log("✕ code=" + j.code + " " + (j.message || "")); throw new Error(j.message || ("接口返回 " + j.code)); }
+    log("✓ " + path + " (" + r.status + ")");
+    return j.data;
+  });
+}
+
+/* ---------------- 登录 ---------------- */
+function login(user, pass, server, project) {
+  S.cfg.server = (server || "").replace(/\/+$/, "") || CFG.server;
+  S.cfg.project = project || CFG.project;
+  var form = "app_type=ios&app_version=" + CFG.appVersion +
+    "&device_id=" + CFG.deviceId +
+    "&grant_type=password" +
+    "&password=" + encodeURIComponent(pass) +
+    "&username=" + encodeURIComponent(user);
+  var url = S.cfg.server + CFG.P.token;
+  var h = { "Content-Type": "application/x-www-form-urlencoded", "Accept": "*/*",
+            "User-Agent": CFG.ua, "Device-Id": CFG.deviceId, "Device-Type": "ios" };
+  log("→ 登录");
+  return http("POST", url, h, form).then(function (r) {
+    if (!r.ok) throw new Error("连不上服务器：" + (r.error || ""));
+    var j = {};
+    try { j = JSON.parse(r.body || "{}"); } catch (e) {}
+    var t = (j.data && j.data.access_token) || j.access_token;
+    if (!t) throw new Error(j.message || j.error_description || "登录失败，检查账号密码");
+    S.sess = {
+      token: t,
+      refresh: (j.data && j.data.refresh_token) || j.refresh_token || "",
+      uid: (j.data && (j.data.userId || j.data.user_id)) || j.userId || 0,
+      exp: Date.now() + (((j.data && j.data.expires_in) || j.expires_in || 7200) - 120) * 1000
+    };
+    LS.set("fp.sess", S.sess);
+    S.cfg.user = user; S.cfg.pass = pass; LS.set("fp.cfg", S.cfg);
+    log("✓ 登录成功");
+  });
+}
+
+function useToken(token, uid) {
+  S.sess = { token: token.trim(), uid: uid || 0, exp: Date.now() + 7 * 86400000 };
+  LS.set("fp.sess", S.sess);
+  log("✓ 已填入 token");
+}
+
+/* ---------------- 数据归一化 ----------------
+   服务器真实字段（抓包确认）：
+     任务: patrolTaskId / spots[]
+     点位: patrolSpotId / spotId / finished / equipments[]
+     检查项: patrolTaskSpotResultId / resultSelect / resultInput / comment / photoIds[]
+   提交时必须原样带回 patrolTaskSpotResultId，否则服务器不认。
+   -------------------------------------------- */
+function normTask(d, statusItem) {
+  d = d || {};
+  var rawSpots = d.spots || d.patrolSpots || [];
+  var spots = rawSpots.map(function (s, i) {
+    var base = (d.baseSpots || []).filter(function (b) { return b.spotId === s.spotId; })[0] || {};
+    var loc = base.spotLocation || s.spotLocation || s.location || "";
+    var name = base.spotJobName || s.spotJobName || s.spotName || s.spotCode || base.spotCode || ("点位 " + (s.spotId || i));
+    var contents = (s.contents || s.contentsList || s.checks || []).map(function (c) {
+      return normContent(c, s);
+    });
+    return {
+      patrolSpotId: s.patrolSpotId,
+      spotId: s.spotId,
+      name: name,
+      location: loc,
+      code: base.spotCode || s.spotCode || "",
+      equipments: s.equipments || s.exceptionEquipment || [],
+      contents: contents,
+      finished: false
+    };
+  });
+  return {
+    patrolTaskId: d.patrolTaskId || d.taskId || d.id,
+    name: d.taskName || d.patrolTaskName || ("巡检任务 " + (d.patrolTaskId || "")),
+    due: d.dueEndDateTime || d.endDateTime || d.planEndDateTime || 0,
+    spots: spots,
+    status: statusItem || null
+  };
+}
+
+function normContent(c, s) {
+  /* 兼容几种可能的字段名，抓到详情接口后按真实字段收紧 */
+  var rid = c.patrolTaskSpotResultId != null ? c.patrolTaskSpotResultId
+          : (c.resultId != null ? c.resultId : (c.id != null ? c.id : null));
+  var type = c.resultType != null ? c.resultType : (c.type != null ? c.type : (c.selectEnums ? 1 : 0));
+  return {
+    rid: rid,
+    title: c.content || c.contentName || c.name || c.checkItem || "",
+    type: type,                                   /* 1=选择 0=数值 */
+    enums: String(c.selectEnums || c.enums || "").split(/[,，]/).filter(function (x) { return x.trim(); }),
+    right: c.selectRightValue || c.rightValue || "",
+    unit: c.unit || "",
+    floor: (c.inputFloor != null ? c.inputFloor : c.floor),
+    upper: (c.inputUpper != null ? c.inputUpper : c.upper),
+    eqId: c.eqId || (s && s.eqId) || null,
+    raw: c
+  };
+}
+
+/* ---------------- 渲染工具 ---------------- */
+var app = document.getElementById("app");
+function h(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
+  return ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]; }); }
+function toast(msg) {
+  var t = document.getElementById("toast");
+  t.textContent = msg; t.classList.add("show");
+  clearTimeout(t._tm); t._tm = setTimeout(function () { t.classList.remove("show"); }, 2400);
+}
+function fmt(ms) {
+  if (!ms) return "";
+  var d = new Date(Number(ms));
+  var p = function (n) { return (n < 10 ? "0" : "") + n; };
+  return (d.getMonth() + 1) + "月" + d.getDate() + "日 " + p(d.getHours()) + ":" + p(d.getMinutes());
+}
+function nextFrame() { return new Promise(function (r) { setTimeout(r, 0); }); }
+
+/* ---------------- 页面路由 ---------------- */
+function render() {
+  if (S.page === "boot") return renderBoot();
+  if (S.page === "login") return renderLogin();
+  if (S.page === "home") return renderHome();
+  if (S.page === "spots") return renderSpots();
+  if (S.page === "form") return renderForm();
+  if (S.page === "preview") return renderPreview();
+  if (S.page === "book") return renderBook();
+  if (S.page === "bookAdd") return renderBookAdd();
+  if (S.page === "bind") return renderBind();
+}
+
+function renderBoot() {
+  app.innerHTML = '<div class="loading">加载中…</div>';
+  if (S.sess && S.sess.token) { S.page = "home"; render(); refreshHome(); }
+  else { S.page = "login"; render(); }
+}
+
+/* ---------------- 登录页 ---------------- */
+function renderLogin() {
+  app.innerHTML =
+    '<div class="bar"><div class="t">巡检助手</div><button class="b dim" id="dbg">日志</button></div>' +
+    '<div class="wrap">' +
+      '<div id="err"></div>' +
+      '<div class="card" style="text-align:center;padding:22px 14px">' +
+        '<div style="font-size:34px">🔧</div>' +
+        '<div style="font-weight:600;margin-top:8px">设施通 · 免扫码版</div>' +
+        '<div class="dim" style="margin-top:4px">登录一次，之后直接点选点位填表</div>' +
+      '</div>' +
+      '<label class="f">用户名</label><input class="i" id="u" value="' + h(S.cfg.user) + '" placeholder="手机号或工号" autocomplete="username">' +
+      '<label class="f">密码</label><input class="i" id="p" type="password" value="' + h(S.cfg.pass) + '" placeholder="密码" autocomplete="current-password">' +
+      '<label class="f">服务器地址</label><input class="i" id="s" value="' + h(S.cfg.server) + '">' +
+      '<label class="f">项目 ID（current_project）</label><input class="i" id="pj" type="number" value="' + h(S.cfg.project) + '">' +
+      '<button class="btn" id="go">登录</button>' +
+      '<button class="btn ghost" id="advanced" style="margin-top:10px">已抓到 access_token，直接填</button>' +
+      '<div class="dim" style="margin-top:14px;text-align:center">账号密码只存在这台手机上</div>' +
+    '</div>';
+  document.getElementById("go").onclick = function () { doLogin(); };
+  document.getElementById("dbg").onclick = function () { S.page = "preview"; render(); };
+  document.getElementById("advanced").onclick = function () {
+    var t = prompt("把抓包里的 access_token 值贴进来：");
+    if (!t) return;
+    var uid = prompt("user_id（提交报文里的 userId，抓包里有，填 40635 这种数字）：") || 0;
+    useToken(t, parseInt(uid, 10) || 0);
+    S.page = "home"; render(); refreshHome();
+  };
+}
+
+function doLogin() {
+  var user = (document.getElementById("u") || {}).value || "";
+  var pass = (document.getElementById("p") || {}).value || "";
+  var server = (document.getElementById("s") || {}).value || CFG.server;
+  var project = parseInt((document.getElementById("pj") || {}).value, 10) || CFG.project;
+  user = user.trim();
+  if (!user || !pass) { toast("先把账号密码填上"); return; }
+  var btn = document.getElementById("go");
+  if (btn) { btn.disabled = true; btn.textContent = "登录中…"; }
+  login(user, pass, server, project).then(function () {
+    S.page = "home"; render(); refreshHome();
+  }).catch(function (e) {
+    S.page = "login"; render();
+    var box = document.getElementById("err");
+    if (box) box.innerHTML = '<div class="err">' + h(e.message || "登录失败") + "</div>";
+  });
+}
+
+/* ---------------- 首页（任务） ---------------- */
+function renderHome() {
+  app.innerHTML =
+    '<div class="bar"><div class="t">我的巡检</div>' +
+      '<button class="b" id="dbg">日志</button><button class="b" id="out">退出</button></div>' +
+    '<div class="wrap padbot" id="list"><div class="loading">正在取任务…</div></div>' +
+    tabbar("home");
+  document.getElementById("out").onclick = function () {
+    LS.del("fp.sess"); S.sess = null; S.cfg.pass = ""; LS.set("fp.cfg", S.cfg);
+    S.page = "login"; render();
+  };
+  document.getElementById("dbg").onclick = function () { S.page = "preview"; render(); };
+  bindTab();
+}
+
+function tabbar(active) {
+  return '<div class="tabbar">' +
+    '<button class="' + (active === "home" ? "on" : "") + '" id="tabHome">' +
+      '<span class="ic">📋</span>巡检任务</button>' +
+    '<button class="' + (active === "book" ? "on" : "") + '" id="tabBook">' +
+      '<span class="ic">📍</span>我的点位</button>' +
+  '</div>';
+}
+
+function bindTab() {
+  var a = document.getElementById("tabHome");
+  if (a) a.onclick = function () { S.page = "home"; render(); refreshHome(); };
+  var b = document.getElementById("tabBook");
+  if (b) b.onclick = function () { S.page = "book"; render(); };
+}
+
+function refreshHome() {
+  var box = document.getElementById("list");
+  if (!box) return;
+  box.innerHTML = '<div class="loading">正在取任务…</div>';
+  api(CFG.P.taskList, {}).then(function (ids) {
+    ids = (ids || []).filter(function (x) { return typeof x === "number"; });
+    if (!ids.length) return [];
+    return api(CFG.P.status, { task: ids }).then(function (st) {
+      return ids.map(function (id) {
+        return { id: id, status: (st || []).filter(function (x) { return x && x.patrolTaskId === id; })[0] || null };
+      });
+    });
+  }).then(function (rows) {
+    if (!rows.length) { box.innerHTML = '<div class="empty">当前没有待做的巡检任务</div>'; return; }
+    S.tasks = [];
+    return Promise.all(rows.map(function (r) {
+      return api(CFG.P.taskDetail, { taskId: r.id })
+        .then(function (d) { return normTask(d, r.status); })
+        .catch(function () { return { patrolTaskId: r.id, name: "巡检任务 " + r.id, spots: [], status: r.status, err: true }; });
+    })).then(function (list) {
+      S.tasks = list;
+      box.innerHTML = list.map(function (t, i) {
+        var done = doneCount(t);
+        var total = t.spots.length;
+        return '<div class="card" data-i="' + i + '">' +
+          '<div class="row"><h3>' + h(t.name) + '</h3>' +
+          '<span class="tag ' + (total && done >= total ? "ok" : "todo") + '">' + done + "/" + total + "</span></div>" +
+          '<div class="dim">' + (t.due ? "截止 " + h(fmt(t.due)) + " · " : "") + total + " 个点位" +
+            (t.err ? ' · <span style="color:#f59e0b">详情接口未接入</span>' : "") + '</div>' +
+        '</div>';
+      }).join("");
+      Array.prototype.forEach.call(box.querySelectorAll(".card"), function (el) {
+        el.onclick = function () {
+          S.task = S.tasks[parseInt(el.getAttribute("data-i"), 10)];
+          if (!S.task.spots.length) { toast("这个任务的点位没取到（详情接口还没接上）"); return; }
+          S.page = "spots"; render();
+        };
+      });
+    });
+  }).catch(function (e) {
+    box.innerHTML = '<div class="err">' + h(e.message || "加载失败") + "</div>";
+  });
+}
+
+function spotDone(t, s) {
+  if (s && s._localDone) return true;
+  if (!t.status || !t.status.patrolSpots) return s.finished;
+  var hit = t.status.patrolSpots.filter(function (p) { return p && p.spotId === s.spotId; })[0];
+  return hit ? !!hit.finished : s.finished;
+}
+function doneCount(t) {
+  return t.spots.filter(function (s) { return spotDone(t, s); }).length;
+}
+
+/* ---------------- 点位列表（这就是"免扫码入口"） ---------------- */
+function renderSpots() {
+  var t = S.task;
+  app.innerHTML =
+    '<div class="bar"><button class="b" id="back">返回</button>' +
+      '<div class="t" style="font-size:15px">' + h(t.name) + '</div>' +
+      '<button class="b" id="code">贴码进</button></div>' +
+    '<div class="wrap">' +
+      t.spots.map(function (s, i) {
+        var dn = spotDone(t, s);
+        var filled = fillCount(t, s);
+        return '<div class="card" data-i="' + i + '">' +
+          '<div class="row"><h3>' + h(s.name) + '</h3>' +
+            '<span class="tag ' + (dn ? "ok" : (filled ? "todo" : "")) + '">' +
+              (dn ? "已完成" : (filled ? "填写中 " + filled + "/" + s.contents.length : "待巡")) + '</span></div>' +
+          '<div class="dim">' + h(s.location || ("点位编号 " + s.spotId)) + '</div>' +
+          '<div class="dim" style="margin-top:6px">检查项 ' + s.contents.length + ' 项</div>' +
+        '</div>';
+      }).join("") +
+    '</div>';
+  document.getElementById("back").onclick = function () { S.page = "home"; render(); refreshHome(); };
+  document.getElementById("code").onclick = function () {
+    var txt = prompt("把二维码或 NFC 里读到的整段文字贴进来：");
+    if (!txt) return;
+    var hit = matchByTag(txt);
+    if (!hit) { toast("这个码没对上任何点位"); return; }
+    S.spot = hit; S.page = "form"; render();
+  };
+  Array.prototype.forEach.call(app.querySelectorAll(".card[data-i]"), function (el) {
+    el.onclick = function () {
+      S.spot = t.spots[parseInt(el.getAttribute("data-i"), 10)];
+      S.page = "form"; render();
+    };
+  });
+}
+
+/* 二维码 / NFC 文本格式（抓包样本确认）：
+   d917463fc66c2c84 | DW(DSB0333)-GC-10kv变电站-1楼-集中站房 | 上海市检测中心
+   1b9a700eca34a697 | DW(DSB0333)-GC-10KV变电机房-药检楼-B1-整体地下室 | 上海市检测中心 / 整体地下室 / B1 / ... | F-ONE
+   第一段是标签唯一码，第二段是点位编码/名称，第三段是位置路径。 */
+function matchByTag(txt) {
+  var parts = String(txt).split("|").map(function (x) { return x.trim(); });
+  var tagCode = (parts[0] || "").toLowerCase();
+  var spotCode = (parts[1] || "");
+  for (var i = 0; i < S.task.spots.length; i++) {
+    var s = S.task.spots[i];
+    var c = (s.code || "").toLowerCase();
+    if (!c) continue;
+    if (c === tagCode || c === spotCode.toLowerCase()) return s;
+    if (spotCode && (c.indexOf(spotCode.toLowerCase()) >= 0 || spotCode.toLowerCase().indexOf(c) >= 0)) return s;
+  }
+  return null;
+}
+
+/* ============================================================
+   我的点位 · 入口清单
+   —— 一次把二维码 / NFC 的整段原文粘进来，以后直接点，不用再扫、不用碰卡
+   原文格式（抓包确认）：
+     <标签码> | <点位编码-点位名称> | <位置路径> | F-ONE
+     例：1b9a700eca34a697 | DW(DSB0333)-GC-10KV变电机房-药检楼-B1-整体地下室 | 上海市检测中心 / 整体地下室 / B1 / ... | F-ONE
+   说明：扫码 / 刷卡这一步本身不发请求，原版是先把任务连同检查项下载到本机，
+        再拿这段文字在本地比对出点位。所以「清单里点一下」和「扫那张码」完全等价，
+        服务器那边看到的提交报文一模一样。
+   ============================================================ */
+function saveBook() { LS.set("fp.book", S.book); }
+
+function newId() { return "p" + Date.now().toString(36) + Math.random().toString(36).slice(2, 5); }
+
+/* 解析一段原文 */
+function parseTagText(txt) {
+  var raw = String(txt == null ? "" : txt).replace(/\r/g, "").trim();
+  if (!raw) return null;
+  var seg = raw.split("|").map(function (x) { return x.trim(); });
+  var tag = seg[0] || "";
+  var code = seg[1] || "";
+  var loc = seg.slice(2).filter(function (x) {
+    return x && x.toUpperCase().replace(/\s/g, "") !== "F-ONE";
+  }).join(" / ");
+  if (!code && seg.length === 1) code = tag;
+  if (!tag && !code) return null;
+  return { tag: tag, code: code, loc: loc, raw: raw };
+}
+
+/* 从点位编码里取个名字：DW(DSB0333)-GC-10KV变电机房-药检楼-B1-整体地下室
+   → GC-10KV变电机房-药检楼-B1-整体地下室（保留前面的机房名，列表里太长会自己省略） */
+function guessName(code, loc) {
+  var c = String(code || "").trim().replace(/^[A-Za-z]*\s*\([^)]*\)\s*[-—]?\s*/, "");
+  if (c) return c.length > 30 ? c.slice(0, 30) + "…" : c;
+  var lp = String(loc || "").split("/").map(function (x) { return x.trim(); }).filter(Boolean);
+  return lp.length ? lp[lp.length - 1] : "未命名点位";
+}
+
+function spotKey(s) { return s.spotId != null ? ("s" + s.spotId) : ("p" + s.patrolSpotId); }
+
+function allSpots() {
+  var out = [];
+  (S.tasks || []).forEach(function (t) {
+    (t.spots || []).forEach(function (s) { out.push({ t: t, s: s }); });
+  });
+  return out;
+}
+
+/* 把一条清单对应到任务里的点位 */
+function matchEntry(e) {
+  var all = allSpots();
+  if (!all.length) return null;
+  if (e && e.spotKey) {
+    var b = all.filter(function (x) { return spotKey(x.s) === e.spotKey; })[0];
+    if (b) return b;
+  }
+  function code(x) { return String((x.s && x.s.code) || "").toLowerCase(); }
+  var tag = String((e && e.tag) || "").toLowerCase();
+  var cd = String((e && e.code) || "").toLowerCase();
+  var nm = String((e && e.name) || "").trim();
+  if (tag) { var a1 = all.filter(function (x) { return code(x) === tag; })[0]; if (a1) return a1; }
+  if (cd) {
+    var a2 = all.filter(function (x) { return code(x) === cd; })[0]; if (a2) return a2;
+    var a3 = all.filter(function (x) {
+      var v = code(x); return v && (v.indexOf(cd) >= 0 || cd.indexOf(v) >= 0);
+    })[0];
+    if (a3) return a3;
+  }
+  if (nm) {
+    var a4 = all.filter(function (x) { return String((x.s && x.s.name) || "").indexOf(nm) >= 0; })[0];
+    if (a4) return a4;
+  }
+  return null;
+}
+
+/* ---------------- 清单页 ---------------- */
+function renderBook() {
+  var list = S.book || [];
+  var hitCount = 0;
+  var rows = list.map(function (e, i) {
+    var hit = matchEntry(e);
+    if (hit) hitCount++;
+    var state, cls;
+    if (!S.tasks || !S.tasks.length) { state = "待匹配"; cls = ""; }
+    else if (!hit) { state = "未对上"; cls = "bad"; }
+    else if (hit.t && spotDone(hit.t, hit.s)) { state = "已完成"; cls = "ok"; }
+    else { state = "可填写"; cls = "todo"; }
+    var ops = S.bookMode
+      ? '<div class="ops">' +
+          '<button data-up="' + i + '">↑</button>' +
+          '<button data-down="' + i + '">↓</button>' +
+          '<button data-edit="' + i + '">改</button>' +
+          '<button class="del" data-del="' + i + '">删</button>' +
+        '</div>'
+      : '<span class="tag ' + cls + '">' + state + '</span>';
+    return '<div class="entry' + (S.bookMode ? " moving" : "") + '" data-i="' + i + '">' +
+      '<div class="idx">' + (i + 1) + '</div>' +
+      '<div class="main">' +
+        '<div class="nm">' + h(e.name) + '</div>' +
+        '<div class="sub">' + h(e.loc || e.code || e.tag || "") + '</div>' +
+      '</div>' + ops + '</div>';
+  }).join("");
+
+  var banner = "";
+  if (!S.tasks || !S.tasks.length) {
+    banner = '<div class="info">还没读到今天的巡检任务，点位先录着。等任务取回来了，这里会自动对上号。</div>';
+  } else if (list.length && hitCount < list.length) {
+    banner = '<div class="info">' + (list.length - hitCount) + ' 条还没对上任务里的点位。点开那条可以手动绑一次，绑好以后就一直记住。</div>';
+  }
+  var strip = list.length
+    ? '<div class="chips"><span class="chip">' + ((S.tasks && S.tasks.length) ? (S.tasks.length + " 个任务") : "任务未加载") +
+      '</span><span class="chip ' + (hitCount === list.length ? "ok" : (hitCount ? "" : "bad")) + '">对上 ' +
+      hitCount + "/" + list.length + '</span></div>'
+    : "";
+
+  app.innerHTML =
+    '<div class="bar"><div class="t">我的点位 <span class="dim" style="font-weight:400">' + list.length + '</span></div>' +
+      '<button class="b" id="swap">' + (S.bookMode ? "完成" : "整理") + '</button>' +
+      '<button class="b" id="dots">⋯</button></div>' +
+    '<div class="wrap padbot">' +
+      banner + strip +
+      (list.length ? rows :
+        '<div class="empty">还没有点位<br><br>点右上角 ＋ ，把微信扫出来的那串字<br>整段粘进来就行</div>') +
+      '<button class="btn" id="add" style="margin-top:6px">＋ 添加点位</button>' +
+    '</div>' + tabbar("book");
+
+  bindTab();
+  document.getElementById("swap").onclick = function () { S.bookMode = !S.bookMode; render(); };
+  document.getElementById("dots").onclick = function () { sheetBookMenu(); };
+  document.getElementById("add").onclick = function () { S.page = "bookAdd"; render(); };
+
+  Array.prototype.forEach.call(app.querySelectorAll(".entry"), function (el) {
+    var i = parseInt(el.getAttribute("data-i"), 10);
+    var up = el.querySelector("[data-up]"), down = el.querySelector("[data-down]");
+    var ed = el.querySelector("[data-edit]"), dl = el.querySelector("[data-del]");
+    if (up) up.onclick = function (ev) { ev.stopPropagation(); moveEntry(i, -1); };
+    if (down) down.onclick = function (ev) { ev.stopPropagation(); moveEntry(i, 1); };
+    if (ed) ed.onclick = function (ev) { ev.stopPropagation(); editEntry(i); };
+    if (dl) dl.onclick = function (ev) { ev.stopPropagation(); delEntry(i); };
+    el.onclick = function () {
+      if (S.bookMode) return;
+      openEntry(i);
+    };
+  });
+}
+
+function moveEntry(i, d) {
+  var j = i + d;
+  if (j < 0 || j >= S.book.length) return;
+  var t = S.book[i]; S.book[i] = S.book[j]; S.book[j] = t;
+  saveBook(); render();
+}
+
+function delEntry(i) {
+  var e = S.book[i];
+  if (!confirm("从清单里删掉「" + e.name + "」？\n（只是删入口，服务器上的数据不受影响）")) return;
+  S.book.splice(i, 1);
+  saveBook(); render();
+  toast("已删除");
+}
+
+function editEntry(i) {
+  var e = S.book[i];
+  var nm = prompt("给这个点位起个短名字（自己看得懂就行）：", e.name);
+  if (nm === null) return;
+  if (nm.trim()) e.name = nm.trim();
+  var loc = prompt("位置描述（可不改）：", e.loc || "");
+  if (loc !== null) e.loc = loc.trim();
+  saveBook(); render();
+}
+
+/* 点一条清单 → 直接进表单 */
+function openEntry(i) {
+  var e = S.book[i];
+  var hit = matchEntry(e);
+  if (!hit) { S.bindIndex = i; S.page = "bind"; render(); return; }
+  S.task = hit.t;
+  S.spot = hit.s;
+  S.formFrom = "book";
+  S.page = "form"; render();
+}
+
+/* ---------------- 添加页 ---------------- */
+/* 一行是不是像码：带 | 分隔的一律收；单段的只收编码 / 网址形态，纯中文描述的跳过 */
+function looksLikeTag(x) {
+  if (x.indexOf("|") >= 0) return true;
+  if (x.length < 6 || x.length > 300) return false;
+  if (/[\u4e00-\u9fa5]/.test(x)) return false;
+  return /^https?:/i.test(x) || /^[A-Za-z0-9\-_:.\/=]+$/.test(x);
+}
+
+function draftParsed() {
+  var raw = (document.getElementById("batch") || {}).value || "";
+  var out = [];
+  raw.split(/\n+/).forEach(function (line) {
+    var t = String(line || "").trim();
+    if (!t || !looksLikeTag(t)) return;
+    var p = parseTagText(t);
+    if (p) out.push({ tag: p.tag, code: p.code, loc: p.loc, name: guessName(p.code, p.loc) });
+  });
+  return out;
+}
+
+function renderBookAdd() {
+  app.innerHTML =
+    '<div class="bar"><button class="b" id="back">返回</button><div class="t">添加点位</div></div>' +
+    '<div class="wrap">' +
+      '<div class="info">把扫出来的整段文字粘进来，一行一个，粘完点下面的「解析」。\n' +
+        '微信 / 相机扫二维码 → 复制那串字；NFC 卡用 NFC Tools 读出来 → 复制。\n' +
+        '扫描这一步不用抓包，也不用联网。</div>' +
+      '<label class="f">粘贴二维码 / NFC 原文</label>' +
+      '<textarea class="i" id="batch" rows="6" placeholder="1b9a700eca34a697 | DW(DSB0333)-GC-10KV变电机房-药检楼-B1-整体地下室 | 上海市检测中心 / 整体地下室 / B1 | F-ONE"></textarea>' +
+      '<button class="btn" id="parse">解析</button>' +
+      '<div id="pv"></div>' +
+      '<div class="dim" style="margin:18px 0 8px">或者</div>' +
+      '<button class="btn ghost" id="manual">手工填一条</button>' +
+      '<button class="btn ghost" id="fromTask" style="margin-top:10px">从当前任务里一键导入全部点位</button>' +
+    '</div>';
+  document.getElementById("back").onclick = function () { S.page = "book"; render(); };
+  document.getElementById("parse").onclick = function () { showParsed(); };
+  document.getElementById("manual").onclick = function () {
+    var txt = prompt("把二维码 / NFC 里读到的那串字贴进来：");
+    if (!txt) return;
+    var p = parseTagText(txt);
+    if (!p) { toast("这段文字没认出格式"); return; }
+    S.book.push({ id: newId(), name: guessName(p.code, p.loc), tag: p.tag, code: p.code, loc: p.loc, spotKey: null });
+    saveBook(); S.page = "book"; render(); toast("已加入清单");
+  };
+  document.getElementById("fromTask").onclick = function () { importFromTasks(); };
+}
+
+function showParsed() {
+  var arr = draftParsed();
+  var box = document.getElementById("pv");
+  if (!arr.length) { box.innerHTML = '<div class="err" style="margin-top:14px">没认出内容。整段原文要带 | 分隔，或者至少有一串码。</div>'; return; }
+  box.innerHTML = '<div class="dim" style="margin:16px 0 8px">认出 ' + arr.length + ' 条，名字可以改：</div>' +
+    arr.map(function (a, i) {
+      return '<div class="item">' +
+        '<input class="i" id="nm' + i + '" value="' + h(a.name) + '">' +
+        '<div class="hint">' + h(a.loc || a.code || a.tag) + '</div>' +
+        '<div class="mono" style="margin-top:6px">' + h(a.tag) + '</div>' +
+      '</div>';
+    }).join("") +
+    '<button class="btn" id="commit">加入清单（' + arr.length + ' 条）</button>';
+  document.getElementById("commit").onclick = function () {
+    arr.forEach(function (a, i) {
+      var el = document.getElementById("nm" + i);
+      var nm = el && el.value.trim() ? el.value.trim() : a.name;
+      S.book.push({ id: newId(), name: nm, tag: a.tag, code: a.code, loc: a.loc, spotKey: null });
+    });
+    saveBook();
+    S.page = "book"; render();
+    toast("已加入 " + arr.length + " 条");
+  };
+}
+
+function importFromTasks() {
+  var all = allSpots();
+  if (!all.length) { toast("先回任务页把任务取回来，再来导入"); return; }
+  var add = 0;
+  all.forEach(function (x) {
+    var s = x.s;
+    var k = spotKey(s);
+    var exists = S.book.some(function (e) {
+      return e.spotKey === k || (e.code && String(s.code || "") === e.code) ||
+             (e.name && s.name && e.name === s.name);
+    });
+    if (exists) return;
+    S.book.push({
+      id: newId(),
+      name: String(s.name || "").slice(0, 24) || ("点位 " + (s.spotId || "")),
+      tag: String(s.code || ""),
+      code: String(s.code || ""),
+      loc: s.location || "",
+      spotKey: k
+    });
+    add++;
+  });
+  saveBook();
+  S.page = "book"; render();
+  toast(add ? ("导入 " + add + " 个点位") : "任务里的点位已经在清单里了");
+}
+
+/* ---------------- 绑定页 ---------------- */
+function renderBind() {
+  var i = S.bindIndex == null ? 0 : S.bindIndex;
+  var e = S.book[i];
+  if (!e) { S.page = "book"; return render(); }
+  var all = allSpots();
+  app.innerHTML =
+    '<div class="bar"><button class="b" id="back">返回</button><div class="t">绑定点位</div></div>' +
+    '<div class="wrap">' +
+      '<div class="card">' +
+        '<h3>' + h(e.name) + '</h3>' +
+        '<div class="kv"><span class="k">标签码</span><span class="v">' + h(e.tag || "-") + '</span></div>' +
+        '<div class="kv"><span class="k">点位编码</span><span class="v">' + h(e.code || "-") + '</span></div>' +
+        '<div class="kv"><span class="k">位置</span><span class="v">' + h(e.loc || "-") + '</span></div>' +
+      '</div>' +
+      (all.length
+        ? '<div class="info">自动没对上，从下面挑一个绑上，以后点这条就直接进那个点位。</div>' +
+          all.map(function (x, j) {
+            return '<div class="card" data-j="' + j + '"><div class="row">' +
+              '<h3>' + h(x.s.name) + '</h3><span class="tag">' +
+              h(x.t.name.length > 8 ? x.t.name.slice(0, 8) + "…" : x.t.name) + '</span></div>' +
+              '<div class="dim">' + h(x.s.location || "") + '</div></div>';
+          }).join("")
+        : '<div class="empty">现在还没有任务点位可选<br><br>先回巡检任务页把任务取回来</div>') +
+    '</div>';
+  document.getElementById("back").onclick = function () { S.page = "book"; render(); };
+  Array.prototype.forEach.call(app.querySelectorAll(".card[data-j]"), function (el) {
+    el.onclick = function () {
+      var x = all[parseInt(el.getAttribute("data-j"), 10)];
+      e.spotKey = spotKey(x.s);
+      if (!e.code) e.code = String(x.s.code || "");
+      saveBook();
+      S.task = x.t; S.spot = x.s; S.formFrom = "book";
+      S.page = "form"; render();
+      toast("已绑定");
+    };
+  });
+}
+
+/* ---------------- 清单菜单 ---------------- */
+function sheetBookMenu() {
+  var mask = document.createElement("div");
+  mask.className = "mask";
+  mask.innerHTML = '<div class="sheet">' +
+    '<h3>清单</h3>' +
+    '<button class="btn ghost" id="mExp">导出清单文本（备份 / 换手机用）</button>' +
+    '<button class="btn ghost" id="mImp" style="margin-top:10px">粘贴文本导入</button>' +
+    '<button class="btn ghost" id="mClr" style="margin-top:10px;color:#ffb4b4">清空全部点位</button>' +
+    '<button class="btn" id="mClose" style="margin-top:16px">关闭</button>' +
+  '</div>';
+  document.body.appendChild(mask);
+  function close() { document.body.removeChild(mask); }
+  mask.onclick = function (ev) { if (ev.target === mask) close(); };
+  document.getElementById("mClose").onclick = close;
+  document.getElementById("mExp").onclick = function () {
+    var txt = JSON.stringify(S.book, null, 1);
+    close();
+    var box = document.createElement("div");
+    box.className = "mask";
+    box.innerHTML = '<div class="sheet"><h3>清单文本（长按全选复制走）</h3>' +
+      '<textarea class="i" rows="10" readonly>' + h(txt) + '</textarea>' +
+      '<button class="btn" id="c2">关闭</button></div>';
+    document.body.appendChild(box);
+    document.getElementById("c2").onclick = function () { document.body.removeChild(box); };
+  };
+  document.getElementById("mImp").onclick = function () {
+    close();
+    var txt = prompt("把之前导出的清单文本贴进来：");
+    if (!txt) return;
+    try {
+      var arr = JSON.parse(txt);
+      if (!Array.isArray(arr)) throw new Error("格式不对");
+      S.book = arr.map(function (e) {
+        return { id: e.id || newId(), name: e.name || "未命名", tag: e.tag || "",
+                 code: e.code || "", loc: e.loc || "", spotKey: e.spotKey || null };
+      });
+      saveBook(); render(); toast("已导入 " + S.book.length + " 条");
+    } catch (e) { toast("这段不是清单文本"); }
+  };
+  document.getElementById("mClr").onclick = function () {
+    if (!confirm("清空全部点位入口？服务器上的数据不受影响。")) return;
+    S.book = []; saveBook(); close(); render();
+  };
+}
+
+/* ---------------- 表单 ---------------- */
+function draftKey() { return "d" + S.task.patrolTaskId + "_" + S.spot.patrolSpotId; }
+function getVal(rid) { var d = S.drafts[draftKey()] || {}; return d[rid]; }
+function setVal(rid, v) {
+  var k = draftKey();
+  if (!S.drafts[k]) S.drafts[k] = {};
+  S.drafts[k][rid] = v;
+  LS.set("fp.drafts", S.drafts);
+}
+function fillCount(t, s) {
+  var d = S.drafts["d" + t.patrolTaskId + "_" + s.patrolSpotId] || {};
+  return Object.keys(d).filter(function (k) { var v = d[k]; return v && v.v !== undefined && v.v !== ""; }).length;
+}
+
+function renderForm() {
+  var s = S.spot;
+  app.innerHTML =
+    '<div class="bar"><button class="b" id="back">返回</button>' +
+      '<div class="t" style="font-size:15px">' + h(s.name) + '</div></div>' +
+    '<div class="wrap">' +
+      '<div class="dim" style="margin:-4px 0 10px">' + h(s.location || "") + '</div>' +
+      '<button class="btn ghost" id="quick" style="margin:0 0 12px">整页按「正常」一键填满</button>' +
+      s.contents.map(function (c, i) { return itemHTML(c, i); }).join("") +
+    '</div>' +
+    '<div class="footbar">' +
+      '<button class="btn ghost" id="save" style="flex:1">存草稿</button>' +
+      '<button class="btn" id="sub" style="flex:2">提交</button>' +
+    '</div>';
+
+  document.getElementById("back").onclick = function () {
+    S.page = (S.formFrom === "book") ? "book" : "spots";
+    render();
+  };
+  document.getElementById("save").onclick = function () { LS.set("fp.drafts", S.drafts); toast("已存本机，断网也不丢"); };
+  document.getElementById("sub").onclick = function () { doSubmit(); };
+  document.getElementById("quick").onclick = function () {
+    s.contents.forEach(function (c) {
+      if (c.type === 1) {
+        var pick = c.right && c.enums.indexOf(c.right) >= 0 ? c.right : (c.enums[0] || "");
+        if (pick) setVal(c.rid, { v: pick });
+      }
+    });
+    renderForm(); toast("已按正常值填好，检查一遍再提交");
+  };
+
+  s.contents.forEach(function (c, i) {
+    var box = document.getElementById("it" + i);
+    if (!box) return;
+    if (c.type === 1) {
+      Array.prototype.forEach.call(box.querySelectorAll("button[data-v]"), function (b) {
+        b.onclick = function () {
+          Array.prototype.forEach.call(box.querySelectorAll("button[data-v]"), function (x) { x.classList.remove("on", "bad"); });
+          var v = b.getAttribute("data-v");
+          b.classList.add("on");
+          if (c.right && v !== c.right) b.classList.add("bad");
+          var o = getVal(c.rid) || {}; o.v = v; setVal(c.rid, o);
+        };
+      });
+    } else {
+      var inp = box.querySelector("input");
+      if (inp) inp.oninput = function () {
+        var o = getVal(c.rid) || {}; o.v = inp.value; setVal(c.rid, o);
+        var num = parseFloat(inp.value);
+        inp.style.borderColor = (!isNaN(num) && ((c.upper != null && num > c.upper) || (c.floor != null && num < c.floor))) ? "var(--bad)" : "";
+      };
+    }
+    var rem = box.querySelector("textarea");
+    if (rem) rem.oninput = function () { var o = getVal(c.rid) || {}; o.remark = rem.value; setVal(c.rid, o); };
+    var ph = box.querySelector(".addph");
+    if (ph) ph.onclick = function () {
+      pickPhoto(function (dataUrl) {
+        (S.photos[c.rid] = S.photos[c.rid] || []).push(dataUrl);
+        renderForm(); toast("照片已加，提交时会一起传");
+      });
+    };
+  });
+  restoreForm();
+}
+
+function itemHTML(c, i) {
+  var saved = getVal(c.rid) || {};
+  var body = "";
+  if (c.type === 1) {
+    body = '<div class="seg">' + (c.enums.length ? c.enums : ["正常", "异常"]).map(function (e) {
+      var on = saved.v === e ? " on" : "";
+      var bad = (saved.v === e && c.right && e !== c.right) ? " bad" : "";
+      return '<button data-v="' + h(e) + '" class="' + on + bad + '">' + h(e) + '</button>';
+    }).join("") + '</div>';
+  } else {
+    var hint = [];
+    if (c.floor != null) hint.push("≥ " + c.floor);
+    if (c.upper != null) hint.push("≤ " + c.upper);
+    body = '<input class="i" type="number" inputmode="decimal" value="' + h(saved.v || "") +
+      '" placeholder="' + (h(hint.join("  ")) || "输入数值") + '">';
+  }
+  var phs = (S.photos[c.rid] || []).map(function (src, j) {
+    return '<div class="thumb"><img src="' + src + '"><span data-ph="' + c.rid + '_' + j + '">×</span></div>';
+  }).join("");
+  return '<div class="item" id="it' + i + '">' +
+    '<div class="nm">' + h(c.title) + '</div>' +
+    '<div class="hint">' + (c.type === 1 ? "选择结果" : ("填数值" + (c.unit ? " · 单位 " + h(c.unit) : ""))) +
+      (c.rid == null ? ' · <span style="color:#ef4444">缺 resultId</span>' : "") + '</div>' +
+    body +
+    '<textarea class="i" rows="2" style="margin-top:10px" placeholder="备注（可不填）">' + h(saved.remark || "") + '</textarea>' +
+    '<div class="thumbs">' + phs + '<div class="addph">＋照片</div></div>' +
+  '</div>';
+}
+
+function restoreForm() {
+  (S.spot.contents || []).forEach(function (c, i) {
+    var box = document.getElementById("it" + i);
+    if (!box) return;
+    var saved = getVal(c.rid) || {};
+    if (c.type === 1 && saved.v) {
+      Array.prototype.forEach.call(box.querySelectorAll("button[data-v]"), function (b) {
+        if (b.getAttribute("data-v") === saved.v) {
+          b.classList.add("on");
+          if (c.right && saved.v !== c.right) b.classList.add("bad");
+        }
+      });
+    }
+    Array.prototype.forEach.call(box.querySelectorAll("[data-ph]"), function (x) {
+      x.onclick = function () {
+        var p = x.getAttribute("data-ph").split("_");
+        (S.photos[p[0]] || []).splice(parseInt(p[1], 10), 1);
+        renderForm();
+      };
+    });
+  });
+}
+
+function pickPhoto(cb) {
+  var inp = document.createElement("input");
+  inp.type = "file"; inp.accept = "image/*";
+  inp.onchange = function () {
+    var f = inp.files && inp.files[0];
+    if (!f) return;
+    var img = new Image(), url = URL.createObjectURL(f);
+    img.onload = function () {
+      var max = 1280, w = img.width, hh = img.height;
+      if (w > max) { hh = Math.round(hh * max / w); w = max; }
+      var cv = document.createElement("canvas"); cv.width = w; cv.height = hh;
+      cv.getContext("2d").drawImage(img, 0, 0, w, hh);
+      URL.revokeObjectURL(url);
+      cb(cv.toDataURL("image/jpeg", 0.82));
+    };
+    img.src = url;
+  };
+  inp.click();
+}
+
+/* ---------------- 提交 ----------------
+   严格按抓包报文构造（POST /m/v4/patrol/tasks/save）：
+   {
+     operateType: 2,
+     userId: 40635,
+     patrolTask: {
+       patrolTaskId, startDateTime, endDateTime,
+       spots: [{
+         patrolSpotId, startDateTime, endDateTime, finished: true,
+         exceptionEquipment: [{eqId, status, desc}],
+         contents: [{patrolTaskSpotResultId, resultSelect, resultInput, comment, photoIds: []}]
+       }]
+     }
+   }
+   ------------------------------------------ */
+function buildSpot(t, s) {
+  var d = S.drafts["d" + t.patrolTaskId + "_" + s.patrolSpotId] || {};
+  var now = Date.now();
+  var contents = s.contents.map(function (c) {
+    var v = d[c.rid] || {};
+    return {
+      patrolTaskSpotResultId: c.rid,
+      resultSelect: c.type === 1 ? (v.v || "") : "",
+      resultInput: c.type === 0 ? String(v.v == null ? "" : v.v) : "",
+      comment: v.remark || null,
+      photoIds: []
+    };
+  });
+  return {
+    patrolSpotId: s.patrolSpotId,
+    startDateTime: s._start || now - 60000,
+    endDateTime: now,
+    finished: true,
+    exceptionEquipment: (s.equipments || []).map(function (e) {
+      return { eqId: e.eqId, status: 2, desc: null };
+    }),
+    contents: contents
+  };
+}
+
+function buildBody() {
+  var t = S.task;
+  var now = Date.now();
+  var spots = t.spots
+    .filter(function (s) { return spotDone(t, s) || fillCount(t, s) > 0; })
+    .map(function (s) { return buildSpot(t, s); });
+  return {
+    operateType: 2,
+    userId: (S.sess && S.sess.uid) || 0,
+    patrolTask: {
+      patrolTaskId: t.patrolTaskId,
+      startDateTime: t._start || now - 600000,
+      endDateTime: now,
+      spots: spots
+    }
+  };
+}
+
+function doSubmit() {
+  var t = S.task, s = S.spot;
+  var missing = s.contents.filter(function (c) {
+    var v = getVal(c.rid) || {}; return !(v.v !== undefined && v.v !== "");
+  });
+  if (missing.length) { toast("还有 " + missing.length + " 项没填，比如「" + missing[0].title + "」"); return; }
+  if (!s._start) s._start = Date.now();
+
+  var body = buildBody();
+  S.lastBody = body;
+  api(CFG.P.save, body).then(function () {
+    LS.set("fp.drafts", S.drafts);
+    s.finished = true;
+    s._localDone = true;
+    toast("提交成功，原版 App 里也能看到");
+    S.page = (S.formFrom === "book") ? "book" : "spots";
+    render();
+    if (S.page === "spots") refreshHome();
+  }).catch(function (e) {
+    LS.set("fp.drafts", S.drafts);
+    S.submitErr = e.message || "提交失败";
+    S.page = "preview"; render();
+  });
+}
+
+/* ---------------- 预览 / 日志 ---------------- */
+function renderPreview() {
+  var body = S.lastBody || (S.task ? buildBody() : null);
+  app.innerHTML =
+    '<div class="bar"><button class="b" id="back">返回</button><div class="t">报文与日志</div></div>' +
+    '<div class="wrap">' +
+      (S.submitErr ? '<div class="err">上次提交失败：' + h(S.submitErr) + '</div>' : '') +
+      '<div class="info">这是要发给服务器的原始报文，和原版 App 同一个接口、同一个结构。</div>' +
+      '<div class="dim" style="margin-bottom:6px">提交接口</div>' +
+      '<div class="mono">POST ' + h(CFG.P.save) + '</div>' +
+      '<div class="dim" style="margin:12px 0 6px">请求体（' + (body ? JSON.stringify(body).length : 0) + ' 字节）</div>' +
+      '<pre class="json">' + h(body ? JSON.stringify(body, null, 2) : "（还没生成）") + '</pre>' +
+      '<div class="dim" style="margin:14px 0 6px">请求日志</div>' +
+      '<div>' + (S.logs.length ? S.logs.map(function (l) { return '<div class="logline">' + h(l) + '</div>'; }).join("") : '<div class="dim">暂无</div>') + '</div>' +
+    '</div>';
+  document.getElementById("back").onclick = function () {
+    S.submitErr = null;
+    if (S.task) { S.page = "spots"; } else { S.page = "login"; }
+    render();
+  };
+}
+
+/* ---------------- 启动 ---------------- */
+window.addEventListener("load", function () { S.page = "boot"; render(); });
+</script>
+</body>
+</html>

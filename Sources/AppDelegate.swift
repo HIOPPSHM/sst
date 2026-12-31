@@ -1,0 +1,129 @@
+import UIKit
+import WebKit
+
+// 巡检助手 —— WebView 外壳 + 原生网络桥
+// JS 侧所有请求都通过 window.webkit.messageHandlers.api 发出去，
+// 由原生 URLSession 执行，避免网页跨域限制。
+
+final class AppDelegate: UIResponder, UIApplicationDelegate {
+    var window: UIWindow?
+
+    func application(_ application: UIApplication,
+                     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+        let w = UIWindow(frame: UIScreen.main.bounds)
+        w.rootViewController = RootController()
+        w.makeKeyAndVisible()
+        window = w
+        return true
+    }
+}
+
+final class RootController: UIViewController {
+    override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
+
+    private var webView: WKWebView!
+    /* 这几项同时写进手机本地存储，网页缓存被清也不丢 */
+    private let prefKeys = ["fp.cfg", "fp.sess", "fp.drafts", "fp.book"]
+
+    private let session: URLSession = {
+        let c = URLSessionConfiguration.default
+        c.timeoutIntervalForRequest = 30
+        c.timeoutIntervalForResource = 90
+        c.requestCachePolicy = .reloadIgnoringLocalCacheData
+        return URLSession(configuration: c)
+    }()
+
+    private func prefsScript() -> String {
+        var dict: [String: String] = [:]
+        for k in prefKeys {
+            if let v = UserDefaults.standard.string(forKey: "pref." + k), !v.isEmpty { dict[k] = v }
+        }
+        let data = (try? JSONSerialization.data(withJSONObject: dict, options: [])) ?? Data("{}".utf8)
+        let s = String(data: data, encoding: .utf8) ?? "{}"
+        return "window.__prefs = \(s);"
+    }
+
+    override func loadView() {
+        let cfg = WKWebViewConfiguration()
+        cfg.allowsInlineMediaPlayback = true
+        cfg.userContentController.add(self, name: "api")
+        cfg.userContentController.add(self, name: "store")
+        cfg.userContentController.addUserScript(
+            WKUserScript(source: prefsScript(),
+                         injectionTime: .atDocumentStart,
+                         forMainFrameOnly: true)
+        )
+
+        let wv = WKWebView(frame: .zero, configuration: cfg)
+        wv.backgroundColor = UIColor(red: 0.043, green: 0.071, blue: 0.125, alpha: 1)
+        wv.isOpaque = false
+        wv.scrollView.contentInsetAdjustmentBehavior = .never
+        wv.scrollView.bounces = false
+        webView = wv
+        view = wv
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        let url = Bundle.main.url(forResource: "index", withExtension: "html")
+            ?? Bundle.main.url(forResource: "index", withExtension: "html", subdirectory: "Resources")
+            ?? Bundle.main.url(forResource: "index", withExtension: "html", subdirectory: "Sources/Resources")
+        guard let url = url else {
+            NSLog("index.html not found in bundle")
+            return
+        }
+        webView.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
+    }
+}
+
+extension RootController: WKScriptMessageHandler {
+    func userContentController(_ userContentController: WKUserContentController,
+                               didReceive message: WKScriptMessage) {
+        if message.name == "store" {
+            if let b = message.body as? [String: Any],
+               let k = b["key"] as? String,
+               let v = b["value"] as? String,
+               prefKeys.contains(k) {
+                if v.isEmpty {
+                    UserDefaults.standard.removeObject(forKey: "pref." + k)
+                } else {
+                    UserDefaults.standard.set(v, forKey: "pref." + k)
+                }
+            }
+            return
+        }
+        guard message.name == "api",
+              let info = message.body as? [String: Any],
+              let id = info["id"] as? String,
+              let urlStr = info["url"] as? String,
+              let url = URL(string: urlStr) else { return }
+
+        let method = (info["method"] as? String) ?? "GET"
+        var req = URLRequest(url: url)
+        req.httpMethod = method
+        req.timeoutInterval = 30
+
+        if let hs = info["headers"] as? [String: String] {
+            for (k, v) in hs { req.setValue(v, forHTTPHeaderField: k) }
+        }
+        if let b64 = info["bodyBase64"] as? String, let data = Data(base64Encoded: b64) {
+            req.httpBody = data
+        } else if let body = info["body"] as? String, !body.isEmpty {
+            req.httpBody = body.data(using: .utf8)
+        }
+
+        session.dataTask(with: req) { [weak self] data, resp, err in
+            guard let self = self else { return }
+            var out: [String: Any] = ["id": id]
+            out["status"] = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            if let d = data { out["body"] = String(data: d, encoding: .utf8) ?? "" }
+            if let e = err { out["error"] = e.localizedDescription }
+            guard JSONSerialization.isValidJSONObject(out),
+                  let json = try? JSONSerialization.data(withJSONObject: out),
+                  let js = String(data: json, encoding: .utf8) else { return }
+            DispatchQueue.main.async {
+                self.webView.evaluateJavaScript("window.__apiReply(\(js));", completionHandler: nil)
+            }
+        }.resume()
+    }
+}
