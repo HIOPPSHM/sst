@@ -244,6 +244,8 @@ var S = {
   auto: LS.get("fp.auto", { on: false, times: [], log: {}, last: null }), /* 全自动：一键 + 定时 */
   autoBusy: false,
   favOpen: {},
+  seq: null,                         /* 顺序填表：{tid, from, ids[], pos} —— 填完一个自动跳下一个 */
+  syncing: false,                    /* 正在和服务器同步（同步期间不许重复提交） */
   timerBusy: false,
   bookMode: false,                   /* 清单是否处于整理（排序/删除）状态 */
   formFrom: "spots",                 /* 表单从哪进：spots / book */
@@ -859,6 +861,11 @@ function renderSpots() {
       '<div class="t" style="font-size:15px">' + h(t.name) + '</div>' +
       '<button class="b" id="code">贴码进</button></div>' +
     '<div class="wrap">' +
+      (function () {
+        var left = t.spots.filter(function (s) { return !spotDone(t, s); }).length;
+        if (!left) return '<div class="info" style="margin:0 0 10px">这个任务的点位都做完了 👌</div>';
+        return '<button class="btn" id="seqgo" style="margin:0 0 10px">▶ 顺序填表（还剩 ' + left + ' 个点位）</button>';
+      })() +
       t.spots.map(function (s, i) {
         var dn = spotDone(t, s);
         var r = checkSpot(t, s);
@@ -875,6 +882,8 @@ function renderSpots() {
     '</div>';
   var chk = document.getElementById("chk");
   if (chk) chk.onclick = function () { selfCheck(); };
+  var sg = document.getElementById("seqgo");
+  if (sg) sg.onclick = function () { seqStart(t, "spots", null); };
   document.getElementById("back").onclick = function () { S.page = "home"; render(); refreshHome(); };
   document.getElementById("code").onclick = function () {
     var txt = prompt("把二维码或 NFC 里读到的整段文字贴进来：");
@@ -1335,6 +1344,17 @@ function setVal(rid, v) {
 }
 function fillCount(t, s) { return checkSpot(t, s).filled; }
 
+/* 表单顶部的顺序填表进度条（不在顺序模式时为空） */
+function seqBarHTML(t, s) {
+  if (!seqActive(t)) return "";
+  var i = seqIndex(t, s), n = (t.spots || []).length;
+  var left = (t.spots || []).filter(function (x) { return !spotDone(t, x); }).length;
+  return '<div class="info" style="margin:0 0 10px">🔁 顺序填表 · 第 ' + (i + 1) + ' / ' + n + ' 个' +
+    ' · 还剩 ' + left + ' 个待填' +
+    '　<span style="color:#7dd3fc;font-weight:600" id="seqnext">下一个 ›</span>' +
+    '　<span style="color:#9aa4b2" id="seqquit">退出</span></div>';
+}
+
 function eqGroupsHTML(s) {
   var out = [], lastEq = null;
   (s.contents || []).forEach(function (c, i) {
@@ -1360,8 +1380,10 @@ function renderForm() {
   var eqCount = (s.equipments || []).length;
   app.innerHTML =
     '<div class="bar"><button class="b" id="back">返回</button>' +
-      '<div class="t" style="font-size:15px">' + h(s.name) + '</div></div>' +
+      '<div class="t" style="font-size:15px">' + h(s.name) + '</div>' +
+      '<button class="b" id="sync">同步</button></div>' +
     '<div class="wrap">' +
+      seqBarHTML(tt, s) +
       '<div class="dim" style="margin:-4px 0 10px">' + h(s.location || "") +
         ' · ' + s.contents.length + ' 个检查项' + (eqCount ? ' · ' + eqCount + ' 台设备' : '') + '</div>' +
       '<div class="prog" id="progbar"><i></i></div>' +
@@ -1380,12 +1402,26 @@ function renderForm() {
   var chk = document.getElementById("chk");
   if (chk) chk.onclick = function () { selfCheck(); };
   document.getElementById("back").onclick = function () {
+    S.seq = null;
     S.page = (S.formFrom === "book") ? "book" : (S.formFrom === "fav" ? "fav" : "spots");
     render();
     if (S.formFrom === "fav" && S.page === "fav") { S.page = "fav"; renderFav(); }
   };
   document.getElementById("save").onclick = function () { LS.set("fp.drafts", S.drafts); toast("已存本机，断网也不丢"); };
   document.getElementById("sub").onclick = function () { doSubmit(); };
+  document.getElementById("sync").onclick = function () { manualSync(); };
+  var sqn = document.getElementById("seqnext");
+  if (sqn) sqn.onclick = function () {
+    if (!seqActive(S.task)) return;
+    var nx = seqNextIdx(S.task, seqIndex(S.task, S.spot));
+    if (nx < 0) { toast("没有别的待填点位了"); return; }
+    seqOpen(S.task, nx, true);
+    toast("跳到第 " + (nx + 1) + " 个点位");
+  };
+  var sqq = document.getElementById("seqquit");
+  if (sqq) sqq.onclick = function () {
+    S.seq = null; renderForm(); toast("已退出顺序填表");
+  };
   var mf = document.getElementById("mefill");
   if (mf) mf.onclick = function () {
     var n = memFillSpot(S.task, S.spot, false);
@@ -1634,7 +1670,10 @@ function buildBody() {
 
 function doSubmit() {
   var t = S.task, s = S.spot;
-  /* 硬闸门：一项不合格就不许提交 */
+  if (!t || !s) return;
+  if (S.syncing) { toast("正在和服务器同步，稍等一下"); return; }
+
+  /* 第一道闸门：本地先看一遍，缺项连同步都不用发 */
   var r = checkSpot(t, s);
   if (!r.ok) {
     refreshProg();
@@ -1646,26 +1685,57 @@ function doSubmit() {
   var photoCount = 0;
   Object.keys(S.photos || {}).forEach(function (k) { photoCount += (S.photos[k] || []).length; });
   if (photoCount && !confirm("这次拍了 " + photoCount + " 张照片。照片上传接口还没抓到，这次提交只带巡检结果，照片留在手机里。\n\n现在提交吗？")) return;
-  if (!s._start) s._start = Date.now();
 
-  var body = buildBody();
-  S.lastBody = body;
-  api(CFG.P.save, body).then(function () {
-    LS.set("fp.drafts", S.drafts);
-    s.finished = true;
-    s._localDone = true;
-    S.doneSet["k" + t.patrolTaskId + "_" + s.patrolSpotId] = 1;
-    LS.set("fp.done", S.doneSet);
-    var savedN = memSaveSpot(t, s);   /* 记住这次填的数据，下一轮一键复用 */
-    toast("提交成功，原版 App 里也能看到");
-    var back = (S.formFrom === "book") ? "book" : (S.formFrom === "fav" ? "fav" : "spots");
-    S.page = back; render();
-    if (back === "spots") refreshHome();
-    if (back === "fav") { renderFav(); return; }
+  /* 第二道闸门：提交前先同步服务器这一刻的下发 —— 手填的值搬到新 ID 上，
+     再逐项核一遍，确认没有漏项，才真正提交 */
+  S.syncing = true;
+  var subBtn = document.getElementById("sub");
+  if (subBtn) { subBtn.disabled = true; subBtn.textContent = "正在同步服务器…"; }
+  var key = seqKeyOf(s);
+  var from = S.formFrom;
+
+  syncTask(t).then(function (nt) {
+    var ns = (nt.spots || []).filter(function (x) { return seqKeyOf(x) === key; })[0];
+    if (!ns) throw new Error("服务器上没有这个点位了（这一轮可能已经结束）");
+    S.task = nt; S.spot = ns;
+
+    var r2 = checkSpot(nt, ns);
+    if (!r2.ok) {
+      S.syncing = false;
+      render();
+      setTimeout(function () { gotoFirstMiss(r2); }, 80);
+      toast("同步后发现还差 " + r2.missing.length + " 项，补上再提交");
+      log("✕ 同步后核出 " + r2.missing.length + " 项没数据，已拦下未提交 —— " + missBrief(r2, 6));
+      return null;                       /* 一个提交请求都不发 */
+    }
+    if (!ns._start) ns._start = Date.now();
+    var body = buildBodyFor(nt, [ns]);
+    S.lastBody = body;
+    return api(CFG.P.save, body).then(function () {
+      LS.set("fp.drafts", S.drafts);
+      ns.finished = true;
+      ns._localDone = true;
+      S.doneSet["k" + nt.patrolTaskId + "_" + ns.patrolSpotId] = 1;
+      LS.set("fp.done", S.doneSet);
+      var savedN = memSaveSpot(nt, ns);  /* 记住这次填的数据，下一轮一键复用 */
+      S.syncing = false;
+      log("✓ 已提交「" + (ns.name || "点位") + "」" + r2.total + " 项（同步后逐项核对通过，记住 " + savedN + " 项）");
+      toast("提交成功，原版 App 里也能看到");
+
+      /* 顺序模式：这一条交完，自动进下一个点位 */
+      if (seqActive(nt) && seqAdvance(nt, ns)) return;
+      var back = (from === "book") ? "book" : (from === "fav" ? "fav" : "spots");
+      S.page = back; render();
+      if (back === "spots") refreshHome();
+      if (back === "fav") renderFav();
+    });
   }).catch(function (e) {
+    S.syncing = false;
     LS.set("fp.drafts", S.drafts);
-    S.submitErr = e.message || "提交失败";
-    S.page = "preview"; render();
+    S.submitErr = (e && e.message) || "提交失败";
+    log("✕ 这次没提交成功：" + S.submitErr);
+    renderForm();
+    toast(S.submitErr);
   });
 }
 
@@ -1940,6 +2010,163 @@ function autoFillAll(list) {
   S.autoFillInfo = { items: it, spots: sp, lack: lack, partial: partial, at: Date.now() };
   if (it) log("⚡ 自动填充 " + sp + " 个点位 / " + it + " 项（来自上次填写的数据）");
   return S.autoFillInfo;
+}
+
+/* ============================================================
+   提交前同步：把服务器「这一刻」的最新下发拉回来，再核一遍
+   —— 服务器每轮会重新下发一批 resultId，提交时当 patrolTaskSpotResultId 用。
+      拿着旧 ID 提交，项就对不上，后台那边就成了"漏检"。
+   —— 所以每次提交前做三步：
+        ① 拉最新 taskDetail
+        ② 按「检查项内容指纹」把已经填好的值搬到新 ID 上（模板 / 上次数据兜底）
+        ③ 再跑一遍逐项校验，缺一项就整单不发
+   ============================================================ */
+function seqKeyOf(s) { return "p" + s.patrolSpotId; }
+
+/* 把一条点位当前填好的值拍成快照（按内容指纹存，换 ID 也认得出来） */
+function snapSpot(t, s) {
+  var out = [];
+  (s.contents || []).forEach(function (c) {
+    var v = valOf(t, s, c);
+    var raw = (v.v === undefined || v.v === null) ? "" : String(v.v);
+    if (!raw.trim()) return;
+    out.push({ fp: itemFp(c), cid: "c" + c.contentId, v: raw, remark: v.remark || "" });
+  });
+  return out;
+}
+
+/* 把快照搬到新下发的那批 rid 上；顺手清掉这一轮不存在的老 rid */
+function remapSpot(t2, s2, snap) {
+  var n = 0, used = {};
+  (s2.contents || []).forEach(function (c) {
+    if (c.rid == null) return;
+    var hit = null, i;
+    for (i = 0; i < snap.length; i++) {
+      if (used[i]) continue;
+      if (snap[i].fp === itemFp(c) || snap[i].cid === ("c" + c.contentId)) { hit = snap[i]; used[i] = 1; break; }
+    }
+    if (!hit) return;
+    setValRaw(t2, s2, c.rid, hit.v, hit.remark);
+    n++;
+  });
+  var keep = {};
+  (s2.contents || []).forEach(function (c) { if (c.rid != null) keep[c.rid] = 1; });
+  var bucket = S.drafts[dkeyOf(t2, s2)];
+  if (bucket) Object.keys(bucket).forEach(function (k) { if (!keep[k]) delete bucket[k]; });
+  return n;
+}
+
+/* 同步一条任务 → 服务器最新那版（同时把 S.tasks 里那条换掉） */
+function syncTask(t) {
+  if (!t || t.patrolTaskId == null) return Promise.reject(new Error("没有选中任务"));
+  if (!S.sess || !S.sess.token) return Promise.reject(new Error("登录过期了，重新用账号密码登一次"));
+  return apiAuto("taskDetail", { taskId: t.patrolTaskId }).then(function (d) {
+    var nt = normTask(d, t.status || null);
+    if (!nt.spots || !nt.spots.length) throw new Error("服务器这次没下发点位（这一轮可能已经结束）");
+    nt._start = t._start;
+    var snaps = {};
+    (t.spots || []).forEach(function (s) { snaps[seqKeyOf(s)] = snapSpot(t, s); });
+    var moved = 0;
+    (nt.spots || []).forEach(function (s) {
+      var sn = snaps[seqKeyOf(s)];
+      if (sn && sn.length) moved += remapSpot(nt, s, sn);
+      memFillSpot(nt, s, true);          /* 空着的用模板 / 上次提交记住的值补 */
+    });
+    LS.set("fp.drafts", S.drafts);
+    (S.tasks || []).forEach(function (x, i) {
+      if (String(x.patrolTaskId) === String(nt.patrolTaskId)) { nt.status = x.status; S.tasks[i] = nt; }
+    });
+    log("⟳ 已同步「" + (nt.name || "任务") + "」" + nt.spots.length + " 个点位，搬回 " + moved + " 项已填数据");
+    return nt;
+  });
+}
+
+/* ============================================================
+   顺序填表：一个任务的点位按顺序一条条走，提交完自动跳下一条
+   ============================================================ */
+function seqActive(t) {
+  return !!(S.seq && t && String(S.seq.tid) === String(t.patrolTaskId));
+}
+
+function seqIndex(t, s) {
+  if (!t || !s) return -1;
+  for (var i = 0; i < t.spots.length; i++) {
+    if (String(t.spots[i].patrolSpotId) === String(s.patrolSpotId)) return i;
+  }
+  return -1;
+}
+
+/* 往后找下一个还没做的点位，找不到再从头兜一圈 */
+function seqNextIdx(t, from) {
+  var i, n = t.spots.length;
+  for (i = from + 1; i < n; i++) if (!spotDone(t, t.spots[i])) return i;
+  for (i = 0; i < from; i++) if (!spotDone(t, t.spots[i])) return i;
+  return -1;
+}
+
+function seqStart(t, from, startAt) {
+  if (!t || !t.spots || !t.spots.length) { toast("这个任务还没下发点位"); return; }
+  var idx = (startAt == null) ? 0 : startAt;
+  if (startAt == null) {
+    for (var i = 0; i < t.spots.length; i++) { if (!spotDone(t, t.spots[i])) { idx = i; break; } }
+  }
+  S.seq = { tid: t.patrolTaskId, from: from || "spots", pos: idx };
+  seqOpen(t, idx, false);
+}
+
+function seqOpen(t, idx, quiet) {
+  var s = t.spots[idx];
+  if (!s) return false;
+  S.task = t; S.spot = s;
+  S.seq.pos = idx;
+  S.formFrom = (S.seq.from === "fav") ? "fav" : (S.seq.from === "book" ? "book" : "spots");
+  memFillSpot(t, s, true);
+  LS.set("fp.drafts", S.drafts);
+  S.page = "form";
+  render();
+  if (!quiet) toast("顺序填表：第 " + (idx + 1) + " / " + t.spots.length + " 个点位");
+  return true;
+}
+
+/* 提交成功后调用：自动进下一个还没做的点位；做完了就回列表 */
+function seqAdvance(t, justDone) {
+  if (!seqActive(t)) return false;
+  var idx = seqIndex(t, justDone);
+  var nx = seqNextIdx(t, idx < 0 ? -1 : idx);
+  if (nx < 0) {
+    var back = (S.formFrom === "book") ? "book" : (S.formFrom === "fav" ? "fav" : "spots");
+    S.seq = null;
+    S.page = back; render();
+    if (back === "spots") refreshHome();
+    if (back === "fav") renderFav();
+    toast("这个任务的点位全部填完了 ✅");
+    return false;
+  }
+  seqOpen(t, nx, true);
+  toast("已提交，自动跳到第 " + (nx + 1) + " 个点位");
+  return true;
+}
+
+/* 表单页的「同步」：手动拉一次最新下发，搬好数据并报缺项 */
+function manualSync() {
+  var t = S.task, s = S.spot;
+  if (!t || !s || S.syncing) return;
+  S.syncing = true;
+  toast("正在和服务器同步…");
+  var key = seqKeyOf(s);
+  syncTask(t).then(function (nt) {
+    var ns = (nt.spots || []).filter(function (x) { return seqKeyOf(x) === key; })[0];
+    S.syncing = false;
+    if (!ns) { toast("服务器上已经没有这个点位了（这一轮可能已结束）"); return; }
+    S.task = nt; S.spot = ns;
+    render();
+    var r = checkSpot(nt, ns);
+    if (r.ok) toast("已同步：" + r.total + " 项都有数据，可以提交");
+    else toast("已同步：还差 " + r.missing.length + " 项，补上再提交");
+  }).catch(function (e) {
+    S.syncing = false;
+    toast("同步失败：" + ((e && e.message) || "网络不通"));
+  });
 }
 
 /* ============================================================
@@ -2282,42 +2509,77 @@ function buildBodyFor(t, spots) {
 
 function submitSpots(t, spots, opt) {
   opt = opt || {};
-  /* 硬闸门：一批里只要有一条点位没填全，整单都不发。
-     宁可少交一轮，也不许把半截数据传上去变成漏检。 */
-  var bad = [];
-  (spots || []).forEach(function (s) {
-    var r = checkSpot(t, s);
-    if (!r.ok) bad.push({ s: s, r: r });
-  });
-  if (bad.length) {
-    var msg = bad.slice(0, 3).map(function (b) {
-      return "「" + (b.s.name || "点位") + "」还差 " + b.r.missing.length + " 项（" + missBrief(b.r, 2) + "）";
-    }).join("；");
-    var err = new Error("数据没填全，已拦下未提交：" + msg + (bad.length > 3 ? " 等 " + bad.length + " 条" : ""));
-    err.incomplete = bad;
-    log("✕ " + err.message);
-    if (!opt.silent) toast("有 " + bad.length + " 条点位没填全，已拦下，什么都没提交");
-    return Promise.reject(err);
-  }
-  var body = buildBodyFor(t, spots);
-  S.lastBody = body;
-  if (!opt.silent) toast("正在提交…");
-  return api(CFG.P.save, body).then(function () {
-    spots.forEach(function (s) {
-      s.finished = true;
-      s._localDone = true;
-      S.doneSet["k" + t.patrolTaskId + "_" + s.patrolSpotId] = 1;
-      memSaveSpot(t, s);
+  spots = (spots || []).filter(Boolean);
+  if (!spots.length) return Promise.resolve(0);
+  var keys = spots.map(function (s) { return seqKeyOf(s); });
+
+  /* 提交前先跟服务器同步一次（定时、一键、批量都走这里）：
+     拿这一刻最新的下发 ID，把手填/记忆的值搬过去，再逐项核一遍。
+     同步失败或核不过，整单一个请求都不发。 */
+  var pre;
+  if (opt.sync === false) pre = Promise.resolve(t);
+  else {
+    pre = syncTask(t).catch(function (e) {
+      var err = new Error("和服务器同步失败，这次先不提交（免得传上去变漏检）：" + ((e && e.message) || "网络不通"));
+      err.syncFail = true;
+      log("✕ " + err.message);
+      if (!opt.silent) toast("同步失败，这次没提交");
+      throw err;
     });
-    LS.set("fp.done", S.doneSet);
-    if (!opt.silent) toast("提交成功，原版 App 里也能看到");
-    return spots.length;
-  }).catch(function (e) {
-    if (!opt.silent) {
-      S.submitErr = e.message || "提交失败";
-      if (S.page === "fav") toast(S.submitErr);
+  }
+
+  return pre.then(function (nt) {
+    t = nt || t;
+    var list = [], gone = 0;
+    keys.forEach(function (k) {
+      var hit = (t.spots || []).filter(function (x) { return seqKeyOf(x) === k; })[0];
+      if (hit) list.push(hit); else gone++;
+    });
+    if (gone) {
+      var e2 = new Error("同步后有 " + gone + " 个点位在服务器上已经没有了（这一轮可能已结束），这次先不提交");
+      e2.syncFail = true;
+      log("✕ " + e2.message);
+      throw e2;
     }
-    throw e;
+
+    /* 硬闸门：一批里只要有一条点位没填全，整单都不发。
+       宁可少交一轮，也不许把半截数据传上去变成漏检。 */
+    var bad = [];
+    list.forEach(function (s) {
+      var r = checkSpot(t, s);
+      if (!r.ok) bad.push({ s: s, r: r });
+    });
+    if (bad.length) {
+      var msg = bad.slice(0, 3).map(function (b) {
+        return "「" + (b.s.name || "点位") + "」还差 " + b.r.missing.length + " 项（" + missBrief(b.r, 2) + "）";
+      }).join("；");
+      var err = new Error("数据没填全，已拦下未提交：" + msg + (bad.length > 3 ? " 等 " + bad.length + " 条" : ""));
+      err.incomplete = bad;
+      log("✕ " + err.message);
+      if (!opt.silent) toast("有 " + bad.length + " 条点位没填全，已拦下，什么都没提交");
+      throw err;
+    }
+
+    var body = buildBodyFor(t, list);
+    S.lastBody = body;
+    if (!opt.silent) toast("正在提交…");
+    return api(CFG.P.save, body).then(function () {
+      list.forEach(function (s) {
+        s.finished = true;
+        s._localDone = true;
+        S.doneSet["k" + t.patrolTaskId + "_" + s.patrolSpotId] = 1;
+        memSaveSpot(t, s);
+      });
+      LS.set("fp.done", S.doneSet);
+      if (!opt.silent) toast("提交成功，原版 App 里也能看到");
+      return list.length;
+    }).catch(function (e) {
+      if (!opt.silent) {
+        S.submitErr = e.message || "提交失败";
+        if (S.page === "fav") toast(S.submitErr);
+      }
+      throw e;
+    });
   });
 }
 
@@ -2686,6 +2948,7 @@ function drawFav() {
       '<div class="row" style="margin-top:12px;gap:8px">' +
         '<button class="btn ghost" style="margin:0;flex:1" data-open="' + i + '">' +
           (S.favOpen[f.name] ? "收起点位" : "看点位") + '</button>' +
+        '<button class="btn ghost" style="margin:0;flex:1" data-seq="' + i + '"' + (can ? "" : " disabled") + '>顺序填</button>' +
         '<button class="btn" style="margin:0;flex:1" data-quick="' + i + '"' + (can ? "" : " disabled") + '>一键提交</button>' +
       '</div>';
 
@@ -2725,6 +2988,18 @@ function bindFavEvents() {
     b.onclick = function (ev) {
       ev.stopPropagation();
       quickSubmitFav(parseInt(b.getAttribute("data-quick"), 10));
+    };
+  });
+  Array.prototype.forEach.call(box.querySelectorAll("[data-seq]"), function (b) {
+    b.onclick = function (ev) {
+      ev.stopPropagation();
+      var i = parseInt(b.getAttribute("data-seq"), 10);
+      var f = S.favTasks[i];
+      if (!f) return;
+      var t = favMatch(f, S.tasks);
+      if (!t) { toast("这一轮的任务还没下发，等它到时间再来"); return; }
+      if (!t.spots.some(function (s) { return !spotDone(t, s); })) { toast("这一轮已经全部提交过了"); return; }
+      seqStart(t, "fav", null);
     };
   });
   Array.prototype.forEach.call(box.querySelectorAll("[data-tpl]"), function (b) {
