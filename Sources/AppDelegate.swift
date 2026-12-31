@@ -59,6 +59,10 @@ final class RootController: UIViewController {
         )
 
         let wv = WKWebView(frame: .zero, configuration: cfg)
+        /* 网页里的 prompt / confirm / alert 必须由外壳接管。
+           不接管的话，点「添加时间」「改名」这类按钮会一点反应都没有
+           ——用户看到的就是"自定义点了没用"。 */
+        wv.uiDelegate = self
         wv.backgroundColor = UIColor(red: 0.043, green: 0.071, blue: 0.125, alpha: 1)
         wv.isOpaque = false
         wv.scrollView.contentInsetAdjustmentBehavior = .never
@@ -157,5 +161,66 @@ extension RootController: WKScriptMessageHandler {
                 self.webView.evaluateJavaScript("window.__apiReply(\(js));", completionHandler: nil)
             }
         }.resume()
+    }
+}
+
+/* ============================================================
+   网页弹窗接管（WKUIDelegate）
+   WKWebView 默认不实现 alert / confirm / prompt，
+   不补这一层，页面里所有 prompt() 都是"点了没反应"。
+   ============================================================ */
+extension RootController: WKUIDelegate {
+    func webView(_ webView: WKWebView,
+                 runJavaScriptAlertPanelWithMessage message: String,
+                 initiatedByFrame frame: WKFrameInfo,
+                 completionHandler: @escaping () -> Void) {
+        let ac = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+        ac.addAction(UIAlertAction(title: "好", style: .default) { _ in completionHandler() })
+        presentTop(ac, onCancel: nil)
+    }
+
+    func webView(_ webView: WKWebView,
+                 runJavaScriptConfirmPanelWithMessage message: String,
+                 initiatedByFrame frame: WKFrameInfo,
+                 completionHandler: @escaping (Bool) -> Void) {
+        let ac = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+        ac.addAction(UIAlertAction(title: "取消", style: .cancel) { _ in completionHandler(false) })
+        ac.addAction(UIAlertAction(title: "确定", style: .default) { _ in completionHandler(true) })
+        presentTop(ac, onCancel: { completionHandler(false) })
+    }
+
+    func webView(_ webView: WKWebView,
+                 runJavaScriptTextInputPanelWithPrompt prompt: String,
+                 defaultText: String?,
+                 initiatedByFrame frame: WKFrameInfo,
+                 completionHandler: @escaping (String?) -> Void) {
+        let ac = UIAlertController(title: nil, message: prompt, preferredStyle: .alert)
+        ac.addTextField { tf in
+            tf.text = defaultText
+            tf.clearButtonMode = .whileEditing
+            /* 数字键盘对填时间更省事；普通文字照样能打 */
+            if let dt = defaultText, dt.range(of: "^\\d{1,2}:\\d{2}$", options: .regularExpression) != nil {
+                tf.keyboardType = .numbersAndPunctuation
+            }
+        }
+        ac.addAction(UIAlertAction(title: "取消", style: .cancel) { _ in completionHandler(nil) })
+        ac.addAction(UIAlertAction(title: "确定", style: .default) { _ in
+            completionHandler(ac.textFields?.first?.text)
+        })
+        presentTop(ac, onCancel: { completionHandler(nil) })
+    }
+
+    /* 防止连点弹出好几个框；已经有一个在显示就先收掉 */
+    private func presentTop(_ vc: UIAlertController, onCancel: (() -> Void)?) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            var top: UIViewController = self
+            while let p = top.presentedViewController { top = p }
+            if top is UIAlertController {
+                (top as? UIAlertController)?.dismiss(animated: false) { onCancel?() }
+                return
+            }
+            top.present(vc, animated: true, completion: nil)
+        }
     }
 }
