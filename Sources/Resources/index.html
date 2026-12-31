@@ -226,6 +226,8 @@ var S = {
   memFp: LS.get("fp.memFp", {}),    /* 上次填写的数据：按检查项内容记（跨轮次稳定） */
   favTasks: LS.get("fp.favTasks", []), /* 收藏的巡检任务，常驻 */
   timers: LS.get("fp.timers", []),  /* 定时提交 */
+  auto: LS.get("fp.auto", { on: false, times: [], log: {}, last: null }), /* 全自动：一键 + 定时 */
+  autoBusy: false,
   favOpen: {},
   timerBusy: false,
   bookMode: false,                   /* 清单是否处于整理（排序/删除）状态 */
@@ -1846,6 +1848,7 @@ function setTimer(key, kind, name, atStr, extra) {
 /* 到点检查：只在前台跑。WKWebView 在后台会被系统挂起，这是 iOS 的规矩。 */
 function tickTimers() {
   if (S.timerBusy) return;
+  if (S.autoBusy) return;
   if (!S.sess || !S.sess.token) return;
   if (!S.timers || !S.timers.length) return;
   var hm = nowHM(), day = todayKey();
@@ -1988,13 +1991,215 @@ function quickSubmitFav(i) {
   }).catch(function () {});
 }
 
+/* ==================== 全自动：收藏里所有点位，一次铺上次数据交掉 ====================
+   不需要点进表单。每次跑：
+     拉今天的任务 → 找收藏任务 → 每个未完成点位按"检查项内容"复用上次填过的值
+     → 有完整数据的点位一起提交 → 结果留在收藏页上
+   ========================================================================= */
+function saveAuto() { LS.set("fp.auto", S.auto); }
+
+function memReadySpots(t) {
+  if (!t || !t.spots) return 0;
+  return t.spots.filter(function (s) {
+    var cs = s.contents || [];
+    return cs.length && cs.every(function (c) { return !!memGetByItem(c); });
+  }).length;
+}
+
+function describeAuto(r) {
+  if (!r) return "没有结果";
+  var p = [];
+  if (r.ok) p.push("成功 " + r.ok + " 个点位");
+  if (r.tasks) p.push(r.tasks + " 个任务");
+  if (r.skip) p.push("跳过 " + r.skip);
+  if (r.noMem) p.push(r.noMem + " 个缺上次数据");
+  if (r.msg) p.push(r.msg);
+  if (!r.ok && !r.msg) p.push("这一轮没有要交的点位");
+  return (r.trigger ? r.trigger + " · " : "") + p.join(" · ");
+}
+
+function runAutoAll(trigger, retried) {
+  if (S.autoBusy) return Promise.resolve(null);
+  if (!S.sess || !S.sess.token) {
+    if (S.cfg && S.cfg.user && S.cfg.pass) {
+      return login(S.cfg.user, S.cfg.pass, S.cfg.server, S.cfg.project)
+        .then(function () { return runAutoAll(trigger, retried); })
+        .catch(function () { log("🤖 自动提交：账号没登上，先跳过"); return null; });
+    }
+    return Promise.resolve(null);
+  }
+  S.autoBusy = true;
+  var res = { at: Date.now(), trigger: trigger || "", ok: 0, skip: 0, noMem: 0, tasks: 0, msg: "" };
+
+  return fetchAllTasks().then(function (list) {
+    S.tasks = list;
+    var jobs = [];
+    (S.favTasks || []).forEach(function (f) {
+      var t = favMatch(f, list);
+      if (!t) { res.skip++; return; }
+      var todo = t.spots.filter(function (s) { return !spotDone(t, s); });
+      if (!todo.length) return;
+      var ready = [];
+      todo.forEach(function (s) {
+        memFillSpot(t, s, true);
+        if (spotFilledBy(t, s)) ready.push(s);
+        else res.noMem++;
+      });
+      if (ready.length) jobs.push({ t: t, spots: ready });
+    });
+    if (!jobs.length) return res;
+
+    res.tasks = jobs.length;
+    return jobs.reduce(function (p, job) {
+      return p.then(function () {
+        return submitSpots(job.t, job.spots, { silent: true }).then(function (n) {
+          res.ok += (n || job.spots.length);
+        }).catch(function (e) {
+          res.msg = (e && e.message) || "提交失败";
+        });
+      });
+    }, Promise.resolve()).then(function () { return res; });
+  }).then(function (r) {
+    S.autoBusy = false;
+    LS.set("fp.drafts", S.drafts);
+    S.auto.last = { at: Date.now(), text: describeAuto(r) };
+    saveAuto();
+    log("🤖 " + describeAuto(r));
+    if (S.page === "fav") { drawAutoBox(); drawFav(); }
+    return r;
+  }).catch(function (e) {
+    S.autoBusy = false;
+    var msg = (e && e.message) || "";
+    /* 放过夜 token 会过期：拿存着的账号自动重登一次再跑 */
+    if (!retried && /过期|失效|登录|401|403|token/i.test(msg) &&
+        S.cfg && S.cfg.user && S.cfg.pass) {
+      log("🤖 登录过期，自动重登后重试");
+      return login(S.cfg.user, S.cfg.pass, S.cfg.server, S.cfg.project)
+        .then(function () { return runAutoAll(trigger, true); })
+        .catch(function () { return null; });
+    }
+    S.auto.last = { at: Date.now(), text: "出错：" + (msg || "未知原因") };
+    saveAuto();
+    log("🤖 出错 " + msg);
+    if (S.page === "fav") drawAutoBox();
+    throw e;
+  });
+}
+
+/* 到点检查：只在前台跑（iOS 会把后台的网页挂起）。
+   错过的时间点，打开 App 后 40 分钟内自动补一次。 */
+function tickAuto() {
+  if (S.autoBusy) return;
+  if (!S.auto || !S.auto.on) return;
+  if (!(S.auto.times || []).length) return;
+  if (!S.sess || !S.sess.token) return;
+
+  var day = todayKey(), hm = nowHM();
+  if (!S.auto.log) S.auto.log = {};
+
+  /* 只留最近 7 天 */
+  var keep = Date.now() - 7 * 86400000;
+  Object.keys(S.auto.log).forEach(function (k) {
+    var d = new Date(k.slice(0, 10) + "T00:00:00").getTime();
+    if (!isNaN(d) && d < keep) delete S.auto.log[k];
+  });
+
+  var due = S.auto.times.filter(function (slot) {
+    return slot <= hm && !S.auto.log[day + " " + slot];
+  });
+  if (!due.length) return;
+
+  var now = new Date();
+  var nowMin = now.getHours() * 60 + now.getMinutes();
+  var slot = due[due.length - 1];
+  var slotMin = parseInt(slot.slice(0, 2), 10) * 60 + parseInt(slot.slice(3, 5), 10);
+
+  due.forEach(function (s) { S.auto.log[day + " " + s] = 1; });
+  saveAuto();
+
+  if (nowMin - slotMin > 40) { log("🤖 错过 " + slot + " 太久，跳过（下次再说）"); return; }
+  runAutoAll("定时 " + slot).catch(function () {});
+}
+
+function drawAutoBox() {
+  var box = document.getElementById("autobox");
+  if (!box) return;
+  var a = S.auto || {};
+  var times = (a.times || []).slice();
+  var lastTxt = a.last
+    ? (new Date(a.last.at).toTimeString().slice(0, 5) + " · " + a.last.text)
+    : "还没跑过";
+
+  var chips = ["08:00", "12:00", "16:00", "20:00"].map(function (t) {
+    var on = times.indexOf(t) >= 0;
+    return '<span data-chip="' + t + '" style="padding:8px 13px;border-radius:20px;font-size:13px;' +
+      (on ? 'background:#2f7cf6;color:#fff' : 'background:#1b2430;color:#9fb0c3') + '">' + t + '</span>';
+  }).join("") + '<span id="addTime" style="padding:8px 13px;border-radius:20px;font-size:13px;background:#1b2430;color:#9fb0c3">＋自定义</span>';
+
+  box.innerHTML = '<div class="card">' +
+    '<div class="row"><h3>全自动提交</h3>' +
+      '<span class="tag ' + (a.on ? 'ok' : '') + '">' + (a.on ? '定时已开' : '定时关着') + '</span></div>' +
+    '<div class="dim" style="margin-top:6px">收藏里的点位不用点进去，按上次填过的数据自动铺满再提交。已记住 <b style="color:#f59e0b">' +
+      memCount() + '</b> 项。</div>' +
+    '<button class="btn" id="autoNow" style="margin-top:12px">立即全部提交（用上次数据）</button>' +
+    '<div class="dim" style="margin-top:14px">定时自动提交</div>' +
+    '<div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px">' + chips + '</div>' +
+    '<button class="btn ' + (a.on ? 'ghost' : '') + '" id="autoToggle" style="margin-top:10px">' +
+      (a.on ? '关掉定时' : '开启定时') + '</button>' +
+    '<div class="dim" style="margin-top:10px">上次：' + h(lastTxt) + '</div>' +
+    '<div class="dim" style="margin-top:6px">App 开着（屏幕亮着或刚切回来）才会到点提交；' +
+      '关掉期间错过的，打开后 40 分钟内自动补一次。</div>' +
+  '</div>';
+
+  document.getElementById("autoNow").onclick = function () {
+    if (!S.sess || !S.sess.token) { toast("先登录一次"); return; }
+    toast("正在自动铺数据并提交…");
+    runAutoAll("手动").then(function (r) { toast(describeAuto(r)); })
+      .catch(function (e) { toast((e && e.message) || "提交失败"); });
+  };
+
+  document.getElementById("autoToggle").onclick = function () {
+    if (!(S.auto.times || []).length) { toast("先选一个时间点，再开定时"); return; }
+    S.auto.on = !S.auto.on;
+    saveAuto(); drawAutoBox();
+    toast(S.auto.on ? "定时已开：到点自动提交" : "定时已关");
+  };
+
+  Array.prototype.forEach.call(box.querySelectorAll("[data-chip]"), function (el) {
+    el.onclick = function () {
+      var t = el.getAttribute("data-chip");
+      if (!S.auto.times) S.auto.times = [];
+      var i = S.auto.times.indexOf(t);
+      if (i >= 0) S.auto.times.splice(i, 1);
+      else { S.auto.times.push(t); S.auto.times.sort(); }
+      S.auto.on = S.auto.times.length > 0;
+      saveAuto(); drawAutoBox();
+    };
+  });
+
+  document.getElementById("addTime").onclick = function () {
+    var s = prompt("加一个时间点（24 小时制，比如 09:30）：", "");
+    if (!s) return;
+    var m = String(s).trim().match(/^(\d{1,2}):(\d{2})$/);
+    if (!m) { toast("时间格式要对，像 09:30"); return; }
+    var t = pad2(parseInt(m[1], 10)) + ":" + m[2];
+    if (!S.auto.times) S.auto.times = [];
+    if (S.auto.times.indexOf(t) < 0) S.auto.times.push(t);
+    S.auto.times.sort();
+    S.auto.on = true;
+    saveAuto(); drawAutoBox();
+    toast("已加 " + t);
+  };
+}
+
 /* ---------------- 收藏页 ---------------- */
 function renderFav() {
   app.innerHTML =
     '<div class="bar"><div class="t">我的收藏</div>' +
       '<button class="b" id="addfav">＋收藏</button>' +
       '<button class="b" id="dbg">日志</button></div>' +
-    '<div class="wrap padbot" id="favlist"><div class="loading">正在读今天的任务…</div></div>' +
+    '<div class="wrap padbot"><div id="autobox"></div>' +
+      '<div id="favlist"><div class="loading">正在读今天的任务…</div></div></div>' +
     tabbar("fav");
   document.getElementById("dbg").onclick = function () { S.prevFrom = "fav"; S.page = "preview"; render(); };
   document.getElementById("addfav").onclick = function () { S.page = "favAdd"; render(); };
@@ -2019,6 +2224,7 @@ function loadFav() {
 function drawFav() {
   var box = document.getElementById("favlist");
   if (!box) return;
+  drawAutoBox();
   var fs = S.favTasks || [];
   var html = "";
 
@@ -2052,7 +2258,8 @@ function drawFav() {
         '<span class="tag ' + cls + '">' + state + '</span></div>' +
       '<div class="dim" style="margin-top:4px">' +
         (t && t.due ? "本轮截止 " + h(fmt(t.due)) : "服务器还没下发这一轮") +
-        (t ? ' · ' + total + ' 个点位' : "") + '</div>' +
+        (t ? ' · ' + total + ' 个点位' : "") +
+        (t ? ' · 上次数据可用 ' + memReadySpots(t) + ' 个' : "") + '</div>' +
       '<div class="dim" style="margin-top:6px">⏰ ' +
         (tm && tm.at.length ? h(tm.at.join("  ")) + ' 自动提交' : '未设定时') +
         ' <span style="color:#2f7cf6" data-time="' + i + '">［设置］</span></div>' +
@@ -2193,10 +2400,15 @@ function timerListHTML() {
 window.addEventListener("load", function () { S.page = "boot"; render(); });
 
 /* 定时提交：只在前台跑（iOS 会在 App 进后台时挂起网页，这是系统行为） */
-setInterval(function () { try { tickTimers(); } catch (e) {} }, 30000);
-window.addEventListener("focus", function () { try { tickTimers(); } catch (e) {} });
+function tickAll() {
+  try { if (!S.autoBusy) tickTimers(); } catch (e) {}
+  try { if (!S.timerBusy) tickAuto(); } catch (e) {}
+}
+setInterval(tickAll, 20000);
+window.addEventListener("load", function () { setTimeout(tickAll, 3000); });
+window.addEventListener("focus", tickAll);
 document.addEventListener("visibilitychange", function () {
-  if (!document.hidden) { try { tickTimers(); } catch (e) {} }
+  if (!document.hidden) tickAll();
 });
 </script>
 </body>
