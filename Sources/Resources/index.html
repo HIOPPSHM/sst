@@ -222,6 +222,12 @@ var S = {
   logs: [],
   book: LS.get("fp.book", []),      /* 我的点位清单 */
   doneSet: LS.get("fp.done", {}),   /* 本机记的"已提交"标记，防止重复提交 */
+  mem: LS.get("fp.mem", {}),        /* 上次填写的数据：按本轮 resultId 记 */
+  memFp: LS.get("fp.memFp", {}),    /* 上次填写的数据：按检查项内容记（跨轮次稳定） */
+  favTasks: LS.get("fp.favTasks", []), /* 收藏的巡检任务，常驻 */
+  timers: LS.get("fp.timers", []),  /* 定时提交 */
+  favOpen: {},
+  timerBusy: false,
   bookMode: false,                   /* 清单是否处于整理（排序/删除）状态 */
   formFrom: "spots",                 /* 表单从哪进：spots / book */
   pendingTag: ""                     /* 刚粘贴进来待绑定的码 */
@@ -572,6 +578,8 @@ function render() {
   if (S.page === "book") return renderBook();
   if (S.page === "bookAdd") return renderBookAdd();
   if (S.page === "bind") return renderBind();
+  if (S.page === "fav") return renderFav();
+  if (S.page === "favAdd") return renderFavAdd();
 }
 
 function renderBoot() {
@@ -739,7 +747,7 @@ function renderHome() {
     LS.del("fp.sess"); S.sess = null; S.cfg.pass = ""; LS.set("fp.cfg", S.cfg);
     S.page = "login"; render();
   };
-  document.getElementById("dbg").onclick = function () { S.page = "preview"; render(); };
+  document.getElementById("dbg").onclick = function () { S.prevFrom = "home"; S.page = "preview"; render(); };
   bindTab();
 }
 
@@ -747,6 +755,8 @@ function tabbar(active) {
   return '<div class="tabbar">' +
     '<button class="' + (active === "home" ? "on" : "") + '" id="tabHome">' +
       '<span class="ic">📋</span>巡检任务</button>' +
+    '<button class="' + (active === "fav" ? "on" : "") + '" id="tabFav">' +
+      '<span class="ic">⭐</span>收藏</button>' +
     '<button class="' + (active === "book" ? "on" : "") + '" id="tabBook">' +
       '<span class="ic">📍</span>我的点位</button>' +
   '</div>';
@@ -757,6 +767,8 @@ function bindTab() {
   if (a) a.onclick = function () { S.page = "home"; render(); refreshHome(); };
   var b = document.getElementById("tabBook");
   if (b) b.onclick = function () { S.page = "book"; render(); };
+  var f = document.getElementById("tabFav");
+  if (f) f.onclick = function () { S.page = "fav"; render(); };
 }
 
 function refreshHome() {
@@ -1330,6 +1342,7 @@ function renderForm() {
     '<div class="wrap">' +
       '<div class="dim" style="margin:-4px 0 10px">' + h(s.location || "") +
         ' · ' + s.contents.length + ' 个检查项' + (eqCount ? ' · ' + eqCount + ' 台设备' : '') + '</div>' +
+      '<button class="btn ghost" id="mefill" style="margin:0 0 8px">按上次填写的数据填满</button>' +
       '<button class="btn ghost" id="quick" style="margin:0 0 12px">整页按「正常」一键填满</button>' +
       eqGroupsHTML(s) +
     '</div>' +
@@ -1341,11 +1354,19 @@ function renderForm() {
   var chk = document.getElementById("chk");
   if (chk) chk.onclick = function () { selfCheck(); };
   document.getElementById("back").onclick = function () {
-    S.page = (S.formFrom === "book") ? "book" : "spots";
+    S.page = (S.formFrom === "book") ? "book" : (S.formFrom === "fav" ? "fav" : "spots");
     render();
+    if (S.formFrom === "fav" && S.page === "fav") { S.page = "fav"; renderFav(); }
   };
   document.getElementById("save").onclick = function () { LS.set("fp.drafts", S.drafts); toast("已存本机，断网也不丢"); };
   document.getElementById("sub").onclick = function () { doSubmit(); };
+  var mf = document.getElementById("mefill");
+  if (mf) mf.onclick = function () {
+    var n = memFillSpot(S.task, S.spot, false);
+    if (!n) { toast("还没有上次的数据，先手填一次，之后就记住了"); return; }
+    renderForm();
+    toast("已按上次数据填了 " + n + " 项，核对后提交");
+  };
   document.getElementById("quick").onclick = function () {
     s.contents.forEach(function (c) {
       if (c.type !== 1 || !c.enums.length) return;
@@ -1545,10 +1566,12 @@ function doSubmit() {
     s._localDone = true;
     S.doneSet["k" + t.patrolTaskId + "_" + s.patrolSpotId] = 1;
     LS.set("fp.done", S.doneSet);
+    var savedN = memSaveSpot(t, s);   /* 记住这次填的数据，下一轮一键复用 */
     toast("提交成功，原版 App 里也能看到");
-    var back = (S.formFrom === "book") ? "book" : "spots";
+    var back = (S.formFrom === "book") ? "book" : (S.formFrom === "fav" ? "fav" : "spots");
     S.page = back; render();
     if (back === "spots") refreshHome();
+    if (back === "fav") { renderFav(); return; }
   }).catch(function (e) {
     LS.set("fp.drafts", S.drafts);
     S.submitErr = e.message || "提交失败";
@@ -1616,20 +1639,565 @@ function renderPreview() {
       '<div class="mono">POST ' + h(CFG.P.save) + '</div>' +
       '<div class="dim" style="margin:12px 0 6px">请求体（' + (body ? JSON.stringify(body).length : 0) + ' 字节）</div>' +
       '<pre class="json">' + h(body ? JSON.stringify(body, null, 2) : "（还没生成）") + '</pre>' +
+      '<div class="card" style="margin-top:16px">' +
+        '<div class="row"><h3 style="font-size:15px">记住的填写数据</h3>' +
+          '<span class="tag ok">' + memCount() + ' 项</span></div>' +
+        '<div class="dim" style="margin-top:6px">每轮填完自动记下来，下一轮「一键提交」直接用。' +
+          '清掉不影响服务器的巡检记录。</div>' +
+        '<button class="btn ghost" id="memclr" style="margin-top:10px">清空记住的数据</button>' +
+      '</div>' +
+      '<div class="card">' +
+        '<div class="row"><h3 style="font-size:15px">定时提交</h3></div>' +
+        timerListHTML() +
+        '<div class="dim" style="margin-top:8px">只在 App 开着时到点执行（iOS 会把后台网页挂起）。' +
+          '错过不要紧：下次打开 App 进「收藏」页会自动补一次。</div>' +
+      '</div>' +
       '<div class="dim" style="margin:14px 0 6px">请求日志</div>' +
       '<div>' + (S.logs.length ? S.logs.map(function (l) { return '<div class="logline">' + h(l) + '</div>'; }).join("") : '<div class="dim">暂无</div>') + '</div>' +
     '</div>';
   var chk = document.getElementById("chk");
   if (chk) chk.onclick = function () { selfCheck(); };
+  var mc = document.getElementById("memclr");
+  if (mc) mc.onclick = function () {
+    if (!confirm("清空所有记住的填写数据？\n（只清手机本地的模板，服务器上的记录不受影响）")) return;
+    S.mem = {}; S.memFp = {};
+    LS.set("fp.mem", {}); LS.set("fp.memFp", {});
+    renderPreview();
+    toast("已清空");
+  };
   document.getElementById("back").onclick = function () {
     S.submitErr = null;
+    var from = S.prevFrom;
+    S.prevFrom = null;
+    if (from) { S.page = from; render(); return; }
     if (S.task) { S.page = "spots"; } else { S.page = "login"; }
     render();
   };
 }
 
+/* ==================== 收藏任务 / 上次数据 / 定时提交 ====================
+   设计要点（和系统本身的规矩对齐）：
+   1. 一个点位提交过之后，到下一轮时间之前服务器就不再把它下发出来，
+      扫码、NFC 也读不到——这是原版系统的行为，不是这版的问题。
+   2. 所以收藏的任务必须"常驻"：每轮点进去现拉一次任务详情，
+      拿这一轮最新的 patrolTaskSpotResultId 再提交，绝不复用上一轮缓存的 ID。
+   3. 上次填写的数据按检查项内容（标题+类型+单位）记，跨轮次、跨任务都能对上。
+   ================================================================== */
+
+function pad2(n) { return (n < 10 ? "0" : "") + n; }
+function nowHM() { var d = new Date(); return pad2(d.getHours()) + ":" + pad2(d.getMinutes()); }
+function todayKey() {
+  var d = new Date();
+  return d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate());
+}
+
+/* ---------------- 上次填写的数据 ---------------- */
+function itemFp(c) { return (c.title || "") + "|" + c.type + "|" + (c.unit || ""); }
+function dkeyOf(t, s) { return "d" + t.patrolTaskId + "_" + s.patrolSpotId; }
+
+function memGetByItem(c) {
+  var a = S.mem[c.rid];
+  if (a && a.v !== undefined && String(a.v) !== "") return a;
+  var b = S.memFp[itemFp(c)];
+  if (b && b.v !== undefined && String(b.v) !== "") return b;
+  return null;
+}
+
+function putVal(t, s, rid, v, remark) {
+  var k = dkeyOf(t, s);
+  if (!S.drafts[k]) S.drafts[k] = {};
+  var o = S.drafts[k][rid] || {};
+  o.v = v;
+  if (remark) o.remark = remark;
+  S.drafts[k][rid] = o;
+  LS.set("fp.drafts", S.drafts);
+}
+
+/* 提交成功后，把这一条点位填过的值全部记下来 */
+function memSaveSpot(t, s) {
+  var d = S.drafts[dkeyOf(t, s)] || {}, n = 0;
+  (s.contents || []).forEach(function (c) {
+    var o = d[c.rid] || {};
+    if (o.v === undefined || String(o.v) === "") return;
+    var rec = { v: o.v, remark: o.remark || "", t: Date.now() };
+    S.mem[c.rid] = rec;
+    S.memFp[itemFp(c)] = rec;
+    n++;
+  });
+  /* 只保留最近 600 条，避免越存越大 */
+  var ks = Object.keys(S.mem);
+  if (ks.length > 600) {
+    ks.sort(function (a, b) { return (S.mem[b].t || 0) - (S.mem[a].t || 0); });
+    var keep = {};
+    ks.slice(0, 600).forEach(function (k) { keep[k] = S.mem[k]; });
+    S.mem = keep;
+  }
+  LS.set("fp.mem", S.mem);
+  LS.set("fp.memFp", S.memFp);
+  return n;
+}
+
+/* 用上次的数据填满一条点位 */
+function memFillSpot(t, s, onlyEmpty) {
+  var n = 0, d = S.drafts[dkeyOf(t, s)] || {};
+  (s.contents || []).forEach(function (c) {
+    if (onlyEmpty) {
+      var cur = d[c.rid];
+      if (cur && cur.v !== undefined && String(cur.v) !== "") return;
+    }
+    var m = memGetByItem(c);
+    if (!m) return;
+    putVal(t, s, c.rid, m.v, m.remark);
+    n++;
+  });
+  return n;
+}
+
+function spotFilledBy(t, s) {
+  var d = S.drafts[dkeyOf(t, s)] || {};
+  return (s.contents || []).every(function (c) {
+    var o = d[c.rid];
+    return o && o.v !== undefined && String(o.v) !== "";
+  });
+}
+
+function memCount() { return Object.keys(S.memFp || {}).length; }
+
+/* ---------------- 取任务（每轮都现拉） ---------------- */
+function fetchAllTasks() {
+  return apiAuto("taskList", {}).then(function (ids) {
+    ids = (ids || []).filter(function (x) { return typeof x === "number"; });
+    if (!ids.length) return [];
+    return api(CFG.P.status, { task: ids }).then(function (st) {
+      return Promise.all(ids.map(function (id) {
+        var status = (st || []).filter(function (x) { return x && x.patrolTaskId === id; })[0] || null;
+        return apiAuto("taskDetail", { taskId: id })
+          .then(function (d) { return normTask(d, status); })
+          .catch(function () { return null; });
+      }));
+    });
+  }).then(function (list) { return (list || []).filter(Boolean); });
+}
+
+/* 收藏项 → 当前这一轮的真实任务（ID 每天会变，所以名字也要能对上） */
+function favMatch(f, list) {
+  list = list || S.tasks || [];
+  if (!f) return null;
+  var hit = list.filter(function (t) { return String(t.patrolTaskId) === String(f.id); })[0];
+  if (hit) return hit;
+  var nm = String(f.name || "").trim();
+  if (!nm) return null;
+  hit = list.filter(function (t) { return String(t.name || "").trim() === nm; })[0];
+  if (hit) return hit;
+  hit = list.filter(function (t) {
+    var a = String(t.name || "");
+    return a && (a.indexOf(nm) >= 0 || nm.indexOf(a) >= 0);
+  })[0];
+  return hit || null;
+}
+
+function isFavTask(t) {
+  return (S.favTasks || []).some(function (f) {
+    return String(f.id) === String(t.patrolTaskId) || String(f.name) === String(t.name);
+  });
+}
+
+function toggleFavTask(t) {
+  var i = -1;
+  (S.favTasks || []).forEach(function (f, j) {
+    if (String(f.id) === String(t.patrolTaskId) || String(f.name) === String(t.name)) i = j;
+  });
+  if (i >= 0) {
+    S.favTasks.splice(i, 1);
+    toast("已取消收藏");
+  } else {
+    S.favTasks.push({ id: t.patrolTaskId, name: t.name, at: [] });
+    toast("已收藏，下一轮直接在「收藏」里点");
+  }
+  LS.set("fp.favTasks", S.favTasks);
+}
+
+/* ---------------- 定时 ---------------- */
+function timerOf(key) {
+  return (S.timers || []).filter(function (x) { return x.key === key; })[0] || null;
+}
+function saveTimers() { LS.set("fp.timers", S.timers); }
+
+function setTimer(key, kind, name, atStr, extra) {
+  var tm = timerOf(key);
+  if (!tm) {
+    tm = { key: key, kind: kind, name: name, at: [], on: false, log: {} };
+    S.timers.push(tm);
+  }
+  tm.kind = kind; tm.name = name;
+  if (extra) { tm.tid = extra.tid; tm.tname = extra.tname; tm.skey = extra.skey; }
+  var arr = String(atStr || "").split(/[,\uFF0C\s]+/).map(function (x) { return x.trim(); })
+    .filter(function (x) { return /^\d{1,2}:\d{2}$/.test(x); })
+    .map(function (x) {
+      var p = x.split(":");
+      return pad2(parseInt(p[0], 10)) + ":" + pad2(parseInt(p[1], 10));
+    });
+  tm.at = arr;
+  tm.on = arr.length > 0;
+  saveTimers();
+  return tm;
+}
+
+/* 到点检查：只在前台跑。WKWebView 在后台会被系统挂起，这是 iOS 的规矩。 */
+function tickTimers() {
+  if (S.timerBusy) return;
+  if (!S.sess || !S.sess.token) return;
+  if (!S.timers || !S.timers.length) return;
+  var hm = nowHM(), day = todayKey();
+  var due = S.timers.filter(function (tm) {
+    if (!tm.on || !tm.at || !tm.at.length) return false;
+    return tm.at.some(function (slot) {
+      return slot <= hm && !((tm.log || {})[day + " " + slot]);
+    });
+  });
+  if (!due.length) return;
+  S.timerBusy = true;
+  log("⏰ 到点，准备自动提交 " + due.length + " 条");
+  due.reduce(function (p, tm) {
+    return p.then(function () { return runTimer(tm, day); }).catch(function () {});
+  }, Promise.resolve()).then(function () {
+    S.timerBusy = false;
+    if (S.page === "fav") drawFav();
+  });
+}
+
+function runTimer(tm, day) {
+  return fetchAllTasks().then(function (list) {
+    S.tasks = list;
+    var slots = (tm.at || []).filter(function (slot) {
+      return slot <= nowHM() && !((tm.log || {})[day + " " + slot]);
+    });
+    if (!slots.length) return null;
+
+    if (tm.kind === "task") {
+      var t = favMatch({ id: tm.tid, name: tm.tname || tm.name }, list);
+      if (!t) { log("⏰ " + tm.name + "：这一轮还没下发，跳过"); return null; }
+      var todo = t.spots.filter(function (s) { return !spotDone(t, s); });
+      if (!todo.length) { markTimer(tm, day, slots, "本轮已完成"); return null; }
+      todo.forEach(function (s) { memFillSpot(t, s, true); });
+      var ready = todo.filter(function (s) { return spotFilledBy(t, s); });
+      if (!ready.length) { log("⏰ " + tm.name + "：没有可沿用的数据，跳过"); return null; }
+      return submitSpots(t, ready, { silent: false }).then(function (n) {
+        markTimer(tm, day, slots, "已提交 " + n + " 个点位");
+        return n;
+      });
+    }
+
+    /* 单点位定时 */
+    var t2 = favMatch({ id: tm.tid, name: tm.tname }, list);
+    if (!t2) return null;
+    var one = t2.spots.filter(function (s) { return SpotKeyOf(s) === tm.skey; })[0];
+    if (!one || spotDone(t2, one)) { markTimer(tm, day, slots, "已完成"); return null; }
+    memFillSpot(t2, one, true);
+    if (!spotFilledBy(t2, one)) { log("⏰ " + tm.name + "：没有可沿用的数据"); return null; }
+    return submitSpots(t2, [one], { silent: false }).then(function (n) {
+      markTimer(tm, day, slots, "已提交");
+      return n;
+    });
+  });
+}
+
+function SpotKeyOf(s) { return s.spotId != null ? ("s" + s.spotId) : ("p" + s.patrolSpotId); }
+
+function markTimer(tm, day, slots, msg) {
+  if (!tm.log) tm.log = {};
+  slots.forEach(function (slot) { tm.log[day + " " + slot] = 1; });
+  /* 只留最近 7 天的记录 */
+  var keep = Date.now() - 7 * 86400000;
+  Object.keys(tm.log).forEach(function (k) {
+    var d = new Date(k.slice(0, 10) + "T00:00:00").getTime();
+    if (!isNaN(d) && d < keep) delete tm.log[k];
+  });
+  saveTimers();
+  log("⏰ " + tm.name + " @ " + slots.join("/") + "：" + msg);
+}
+
+/* ---------------- 提交（可指定任务 / 点位，不依赖当前页面） ---------------- */
+function buildBodyFor(t, spots) {
+  var now = Date.now();
+  return {
+    operateType: 2,
+    userId: (S.sess && (S.sess.emId || S.sess.uid)) || 0,
+    patrolTask: {
+      patrolTaskId: t.patrolTaskId,
+      startDateTime: t._start || now - 600000,
+      endDateTime: now,
+      spots: spots.map(function (s) { return buildSpot(t, s); })
+    }
+  };
+}
+
+function submitSpots(t, spots, opt) {
+  opt = opt || {};
+  var body = buildBodyFor(t, spots);
+  S.lastBody = body;
+  if (!opt.silent) toast("正在提交…");
+  return api(CFG.P.save, body).then(function () {
+    spots.forEach(function (s) {
+      s.finished = true;
+      s._localDone = true;
+      S.doneSet["k" + t.patrolTaskId + "_" + s.patrolSpotId] = 1;
+      memSaveSpot(t, s);
+    });
+    LS.set("fp.done", S.doneSet);
+    if (!opt.silent) toast("提交成功，原版 App 里也能看到");
+    return spots.length;
+  }).catch(function (e) {
+    if (!opt.silent) {
+      S.submitErr = e.message || "提交失败";
+      if (S.page === "fav") toast(S.submitErr);
+    }
+    throw e;
+  });
+}
+
+/* 收藏页一键：按上次的数据把这一轮没做的点位交掉 */
+function quickSubmitFav(i) {
+  var f = S.favTasks[i];
+  if (!f) return;
+  var t = favMatch(f, S.tasks);
+  if (!t) { toast("这一轮的任务还没下发，等它到时间再来"); return; }
+  var todo = t.spots.filter(function (s) { return !spotDone(t, s); });
+  if (!todo.length) { toast("这一轮已经全部提交过了"); return; }
+
+  todo.forEach(function (s) { memFillSpot(t, s, true); });
+  var ready = todo.filter(function (s) { return spotFilledBy(t, s); });
+
+  if (!ready.length) {
+    toast("还没有上次的数据，先进去填一次");
+    S.task = t;
+    S.spot = todo[0];
+    S.formFrom = "fav";
+    S.page = "form";
+    render();
+    return;
+  }
+  var miss = todo.length - ready.length;
+  var msg = "按上次填写的数据提交 " + ready.length + " 个点位？";
+  if (miss) msg += "\n另有 " + miss + " 个点位缺上次数据，这次先不交。";
+  msg += "\n\n（温湿度这类数值也会沿用上次的，需要改就先点「看点位」进去改）";
+  if (!confirm(msg)) return;
+
+  submitSpots(t, ready, {}).then(function (n) {
+    drawFav();
+  }).catch(function () {});
+}
+
+/* ---------------- 收藏页 ---------------- */
+function renderFav() {
+  app.innerHTML =
+    '<div class="bar"><div class="t">我的收藏</div>' +
+      '<button class="b" id="addfav">＋收藏</button>' +
+      '<button class="b" id="dbg">日志</button></div>' +
+    '<div class="wrap padbot" id="favlist"><div class="loading">正在读今天的任务…</div></div>' +
+    tabbar("fav");
+  document.getElementById("dbg").onclick = function () { S.prevFrom = "fav"; S.page = "preview"; render(); };
+  document.getElementById("addfav").onclick = function () { S.page = "favAdd"; render(); };
+  bindTab();
+  loadFav();
+}
+
+function loadFav() {
+  var box = document.getElementById("favlist");
+  if (box) box.innerHTML = '<div class="loading">正在读今天的任务…</div>';
+  return fetchAllTasks().then(function (list) {
+    S.tasks = list;
+    autoFillBook(list);
+    drawFav();
+  }).catch(function (e) {
+    var b = document.getElementById("favlist");
+    if (b) b.innerHTML = '<div class="err">' + h(e.message || "读取失败") + '</div>';
+    return;
+  });
+}
+
+function drawFav() {
+  var box = document.getElementById("favlist");
+  if (!box) return;
+  var fs = S.favTasks || [];
+  var html = "";
+
+  var canCount = 0;
+  fs.forEach(function (f) {
+    var t = favMatch(f, S.tasks);
+    if (t && t.spots.some(function (s) { return !spotDone(t, s); })) canCount++;
+  });
+
+  html += '<div class="info">这一页的 ' + fs.length + ' 个任务一直挂着，不会因为做完就消失。' +
+    '每轮点「一键提交」，就按你上次填的数据填满再交，不用再扫码、读卡。<br>' +
+    '现在有 <b style="color:#f59e0b">' + canCount + '</b> 个任务这一轮还能填。</div>';
+
+  if (!fs.length) {
+    html += '<div class="empty">还没有收藏任务<br><br>点右上角「＋收藏」<br>把每 4 小时、每 6 小时那几轮任务加进来</div>';
+    box.innerHTML = html;
+    bindFavEvents();
+    return;
+  }
+
+  fs.forEach(function (f, i) {
+    var t = favMatch(f, S.tasks);
+    var total = t ? t.spots.length : 0;
+    var can = t ? t.spots.filter(function (s) { return !spotDone(t, s); }).length : 0;
+    var cls = !t ? "" : (can ? "todo" : "ok");
+    var state = !t ? "未到这一轮" : (can ? "待填 " + can + "/" + total : "本轮已完成");
+    var tm = timerOf("t:" + f.name);
+
+    html += '<div class="card" data-fav="' + i + '">' +
+      '<div class="row"><h3>' + h(f.name) + '</h3>' +
+        '<span class="tag ' + cls + '">' + state + '</span></div>' +
+      '<div class="dim" style="margin-top:4px">' +
+        (t && t.due ? "本轮截止 " + h(fmt(t.due)) : "服务器还没下发这一轮") +
+        (t ? ' · ' + total + ' 个点位' : "") + '</div>' +
+      '<div class="dim" style="margin-top:6px">⏰ ' +
+        (tm && tm.at.length ? h(tm.at.join("  ")) + ' 自动提交' : '未设定时') +
+        ' <span style="color:#2f7cf6" data-time="' + i + '">［设置］</span></div>' +
+      '<div class="row" style="margin-top:12px;gap:8px">' +
+        '<button class="btn ghost" style="margin:0;flex:1" data-open="' + i + '">' +
+          (S.favOpen[f.name] ? "收起点位" : "看点位") + '</button>' +
+        '<button class="btn" style="margin:0;flex:1" data-quick="' + i + '"' + (can ? "" : " disabled") + '>一键提交</button>' +
+      '</div>';
+
+    if (S.favOpen[f.name] && t) {
+      html += '<div style="margin-top:12px">' + t.spots.map(function (s, j) {
+        var done = spotDone(t, s);
+        return '<div class="entry" data-s="' + i + "_" + j + '">' +
+          '<div class="idx">' + (j + 1) + '</div>' +
+          '<div class="main"><div class="nm">' + h(s.name) + '</div>' +
+          '<div class="sub">' + h(s.location || "") + ' · ' + (s.contents || []).length + ' 项</div></div>' +
+          '<span class="tag ' + (done ? "ok" : "todo") + '">' + (done ? "已完成" : "可填") + '</span>' +
+        '</div>';
+      }).join("") + '</div>';
+    }
+    html += '</div>';
+  });
+
+  box.innerHTML = html;
+  bindFavEvents();
+}
+
+function bindFavEvents() {
+  var box = document.getElementById("favlist");
+  if (!box) return;
+  Array.prototype.forEach.call(box.querySelectorAll("[data-open]"), function (b) {
+    b.onclick = function (ev) {
+      ev.stopPropagation();
+      var i = parseInt(b.getAttribute("data-open"), 10);
+      var f = S.favTasks[i];
+      S.favOpen[f.name] = !S.favOpen[f.name];
+      drawFav();
+    };
+  });
+  Array.prototype.forEach.call(box.querySelectorAll("[data-quick]"), function (b) {
+    b.onclick = function (ev) {
+      ev.stopPropagation();
+      quickSubmitFav(parseInt(b.getAttribute("data-quick"), 10));
+    };
+  });
+  Array.prototype.forEach.call(box.querySelectorAll("[data-time]"), function (b) {
+    b.onclick = function (ev) {
+      ev.stopPropagation();
+      editFavTimer(parseInt(b.getAttribute("data-time"), 10));
+    };
+  });
+  Array.prototype.forEach.call(box.querySelectorAll("[data-s]"), function (el) {
+    el.onclick = function () {
+      var p = el.getAttribute("data-s").split("_");
+      var i = parseInt(p[0], 10), j = parseInt(p[1], 10);
+      var f = S.favTasks[i];
+      var t = favMatch(f, S.tasks);
+      if (!t || !t.spots[j]) { toast("这一轮的任务还没下发"); return; }
+      S.task = t;
+      S.spot = t.spots[j];
+      S.formFrom = "fav";
+      var n = memFillSpot(t, S.spot, true);
+      S.page = "form";
+      render();
+      if (n) toast("已按上次数据填了 " + n + " 项，核对后提交");
+    };
+  });
+}
+
+function editFavTimer(i) {
+  var f = S.favTasks[i];
+  if (!f) return;
+  var tm = timerOf("t:" + f.name);
+  var cur = tm && tm.at.length ? tm.at.join(",") : "";
+  var s = prompt(
+    "「" + f.name + "」每天几点自动提交？\n\n" +
+    "可填多个时间，用逗号隔开，比如：\n08:00,12:00,16:00,20:00\n\n" +
+    "留空 = 取消定时。\n注意：App 开着（屏幕亮着或刚切回来）才会到点执行。",
+    cur
+  );
+  if (s === null) return;
+  setTimer("t:" + f.name, "task", f.name, s, { tid: f.id, tname: f.name });
+  drawFav();
+  toast(s.trim() ? "定时已保存" : "已取消定时");
+}
+
+/* ---------------- 收藏选择页 ---------------- */
+function renderFavAdd() {
+  app.innerHTML =
+    '<div class="bar"><button class="b" id="back">返回</button>' +
+      '<div class="t">收藏任务</div></div>' +
+    '<div class="wrap" id="favadd"><div class="loading">正在读今天的任务…</div></div>';
+  document.getElementById("back").onclick = function () { S.page = "fav"; render(); };
+
+  var box = document.getElementById("favadd");
+  fetchAllTasks().then(function (list) {
+    S.tasks = list;
+    autoFillBook(list);
+    if (!list.length) {
+      box.innerHTML = '<div class="empty">现在服务器上还没有下发任务</div>';
+      return;
+    }
+    box.innerHTML = '<div class="info">把每 4 小时、每 6 小时那几轮要做的任务收进来。' +
+      '收藏后它们会一直留在「收藏」页，做完也不会消失。</div>' +
+      list.map(function (t, i) {
+        var on = isFavTask(t);
+        return '<div class="card" data-t="' + i + '">' +
+          '<div class="row"><h3>' + h(t.name) + '</h3>' +
+          '<span class="tag ' + (on ? "ok" : "") + '">' + (on ? "已收藏" : "＋ 收藏") + '</span></div>' +
+          '<div class="dim" style="margin-top:4px">' + t.spots.length + ' 个点位' +
+            (t.due ? " · 截止 " + h(fmt(t.due)) : "") + '</div>' +
+        '</div>';
+      }).join("");
+    Array.prototype.forEach.call(box.querySelectorAll("[data-t]"), function (el) {
+      el.onclick = function () {
+        var t = list[parseInt(el.getAttribute("data-t"), 10)];
+        toggleFavTask(t);
+        renderFavAdd();
+      };
+    });
+  }).catch(function (e) {
+    box.innerHTML = '<div class="err">' + h(e.message || "读取失败") + '</div>';
+  });
+}
+
+/* ---------------- 定时清单（设置页里的入口） ---------------- */
+function timerListHTML() {
+  var ts = (S.timers || []).filter(function (x) { return x.on; });
+  if (!ts.length) return '<div class="dim">还没有设定时</div>';
+  return ts.map(function (tm) {
+    return '<div class="kv"><div class="k">' + h(tm.at.join(" ")) + '</div>' +
+      '<div class="v">' + h(tm.name) + '</div></div>';
+  }).join("");
+}
+
+
 /* ---------------- 启动 ---------------- */
 window.addEventListener("load", function () { S.page = "boot"; render(); });
+
+/* 定时提交：只在前台跑（iOS 会在 App 进后台时挂起网页，这是系统行为） */
+setInterval(function () { try { tickTimers(); } catch (e) {} }, 30000);
+window.addEventListener("focus", function () { try { tickTimers(); } catch (e) {} });
+document.addEventListener("visibilitychange", function () {
+  if (!document.hidden) { try { tickTimers(); } catch (e) {} }
+});
 </script>
 </body>
 </html>
