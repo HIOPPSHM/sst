@@ -5,7 +5,6 @@ import WebKit
 // JS 侧所有请求都通过 window.webkit.messageHandlers.api 发出去，
 // 由原生 URLSession 执行，避免网页跨域限制。
 
-@main
 final class AppDelegate: UIResponder, UIApplicationDelegate {
     var window: UIWindow?
 
@@ -66,10 +65,7 @@ final class RootController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        let url = Bundle.main.url(forResource: "index", withExtension: "html")
-            ?? Bundle.main.url(forResource: "index", withExtension: "html", subdirectory: "Resources")
-            ?? Bundle.main.url(forResource: "index", withExtension: "html", subdirectory: "Sources/Resources")
-        guard let url = url else {
+        guard let url = Bundle.main.url(forResource: "index", withExtension: "html") else {
             NSLog("index.html not found in bundle")
             return
         }
@@ -115,10 +111,20 @@ extension RootController: WKScriptMessageHandler {
 
         session.dataTask(with: req) { [weak self] data, resp, err in
             guard let self = self else { return }
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
             var out: [String: Any] = ["id": id]
-            out["status"] = (resp as? HTTPURLResponse)?.statusCode ?? 0
-            if let d = data { out["body"] = String(data: d, encoding: .utf8) ?? "" }
-            if let e = err { out["error"] = e.localizedDescription }
+            out["status"] = code
+            /* 关键：成功与否由这里给，网页端据此判断，缺了会被一律当成失败 */
+            out["ok"] = (err == nil && code > 0)
+            if let d = data, !d.isEmpty {
+                out["body"] = String(data: d, encoding: .utf8) ?? String(decoding: d, as: UTF8.self)
+            } else {
+                out["body"] = ""
+            }
+            if let e = err {
+                out["ok"] = false
+                out["error"] = e.localizedDescription
+            }
             guard JSONSerialization.isValidJSONObject(out),
                   let json = try? JSONSerialization.data(withJSONObject: out),
                   let js = String(data: json, encoding: .utf8) else { return }

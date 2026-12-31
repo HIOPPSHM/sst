@@ -153,6 +153,44 @@ var CFG = {
   }
 };
 
+/* 登录/列表/详情这三条还没抓到包，先按常见地址逐个探，探到就记住，
+   下次直接走记住的那条。探测只发到自己填的服务器，不碰别处。 */
+var P_ALT = {
+  token: [
+    "/oauth2/app/token",
+    "/oauth2/token",
+    "/m/oauth2/token",
+    "/m/v3/oauth2/token",
+    "/m/v3/user/login",
+    "/m/v3/login",
+    "/m/v3/auth/login",
+    "/m/v3/sso/login",
+    "/m/v3/user/token",
+    "/m/v3/auth/token",
+    "/m/v3/user/loginByPassword",
+    "/m/v3/app/login",
+    "/m/v3/common/login",
+    "/m/v3/user/appLogin"
+  ],
+  taskList: [
+    "/m/v3/patrol/getLoginUserTasks",
+    "/m/v3/patrol/myTasks",
+    "/m/v3/patrol/tasks",
+    "/m/v3/patrol/getUserTasks",
+    "/m/v3/patrol/taskList",
+    "/m/v3/patrol/list",
+    "/m/v3/patrol/getTasks"
+  ],
+  taskDetail: [
+    "/m/v3/patrol/taskDetail",
+    "/m/v3/patrol/getTaskDetail",
+    "/m/v3/patrol/task/detail",
+    "/m/v3/patrol/tasks/detail",
+    "/m/v3/patrol/taskInfo",
+    "/m/v3/patrol/detail"
+  ]
+};
+
 /* ---------------- 本地存储 ----------------
    先读网页存储；App 外壳另外把这几项存在手机本地（window.__prefs），
    网页缓存被清掉也能读回来。写入时两边都写。 */
@@ -214,14 +252,32 @@ window.__apiReply = function (res) {
 function nativePost(payload) {
   return new Promise(function (resolve) {
     var id = "r" + (++_seq);
-    _cb[id] = resolve;
+    var tm = null;
+    _cb[id] = function (res) { clearTimeout(tm); resolve(res || {}); };
     payload.id = id;
-    window.webkit.messageHandlers.api.postMessage(payload);
+    try {
+      window.webkit.messageHandlers.api.postMessage(payload);
+    } catch (e) {
+      delete _cb[id];
+      resolve({ ok: false, status: 0, error: String((e && e.message) || e) });
+      return;
+    }
+    tm = setTimeout(function () {
+      if (!_cb[id]) return;
+      delete _cb[id];
+      resolve({ ok: false, status: 0, error: "等待回应超时" });
+    }, 45000);
   });
 }
 function http(method, url, headers, body) {
   if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.api) {
-    return nativePost({ method: method, url: url, headers: headers || {}, body: body || "" });
+    return nativePost({ method: method, url: url, headers: headers || {}, body: body || "" })
+      .then(function (r) {
+        r = r || {};
+        /* 老版本壳没带 ok 字段时，按“有状态码且无错误”算成功 */
+        if (typeof r.ok !== "boolean") r.ok = (Number(r.status) > 0) && !r.error;
+        return r;
+      });
   }
   return fetch(url, { method: method, headers: headers || {}, body: body || undefined })
     .then(function (r) {
@@ -257,46 +313,127 @@ function api(path, body) {
   var payload = (body === undefined || body === null) ? "" : JSON.stringify(body);
   log("→ " + path);
   return http("POST", url, hdr(true), payload).then(function (r) {
-    if (!r.ok) { log("✕ 网络错误 " + (r.error || "")); throw new Error("网络不通：" + (r.error || "")); }
+    if (!r.ok) {
+      log("✕ 网络错误 " + (r.error || ""));
+      var e0 = new Error("网络不通：" + (r.error || "服务器没有回应"));
+      e0.net = true; throw e0;
+    }
     if (r.status === 401 || r.status === 403) { log("✕ " + r.status); throw new Error("登录已过期，请重新登录"); }
+    if (r.status === 404 || r.status === 405 || r.status === 0) {
+      log("✕ " + r.status + " " + path);
+      var e1 = new Error("接口不存在（" + r.status + "）" + path);
+      e1.notFound = true; throw e1;
+    }
     var j;
-    try { j = JSON.parse(r.body); } catch (e) { log("✕ 非 JSON (" + r.status + ")"); throw new Error("服务器返回无法解析（" + r.status + "）"); }
+    try { j = JSON.parse(r.body); } catch (e) {
+      log("✕ 非 JSON (" + r.status + ") " + path);
+      var snip = String(r.body || "").replace(/\s+/g, " ").slice(0, 90);
+      var e2 = new Error("返回不是接口数据（" + r.status + "）" + path + (snip ? "：" + snip : ""));
+      e2.notFound = true; throw e2;
+    }
     if (j && j.code && j.code !== 200) { log("✕ code=" + j.code + " " + (j.message || "")); throw new Error(j.message || ("接口返回 " + j.code)); }
     log("✓ " + path + " (" + r.status + ")");
     return j.data;
   });
 }
 
+/* 已探到的接口，存本地，下次不用再探 */
+var P_OK = LS.get("fp.api", {});
+function setPOK(kind, path) {
+  if (P_OK[kind] === path) return;
+  P_OK[kind] = path; LS.set("fp.api", P_OK);
+  log("✓ 接口已定 " + kind + "：" + path);
+}
+/* 按候选顺序试，碰到“接口不存在”就试下一个，真出错就停 */
+function apiAuto(kind, body) {
+  var list = P_ALT[kind].slice();
+  if (P_OK[kind]) {
+    list = [P_OK[kind]].concat(list.filter(function (x) { return x !== P_OK[kind]; }));
+  }
+  var i = 0, lastErr = null;
+  function step() {
+    if (i >= list.length) return Promise.reject(lastErr || new Error("接口没找到：" + kind));
+    var p = list[i++];
+    return api(p, body).then(function (d) { setPOK(kind, p); return d; })
+      .catch(function (e) {
+        if (e && e.notFound) { lastErr = lastErr || e; return step(); }
+        throw e;
+      });
+  }
+  return step();
+}
+
 /* ---------------- 登录 ---------------- */
 function login(user, pass, server, project) {
   S.cfg.server = (server || "").replace(/\/+$/, "") || CFG.server;
   S.cfg.project = project || CFG.project;
+  /* 多塞几个常见字段名，服务器只认自己那几个，多余的会被忽略 */
   var form = "app_type=ios&app_version=" + CFG.appVersion +
     "&device_id=" + CFG.deviceId +
     "&grant_type=password" +
     "&password=" + encodeURIComponent(pass) +
-    "&username=" + encodeURIComponent(user);
-  var url = S.cfg.server + CFG.P.token;
+    "&passwd=" + encodeURIComponent(pass) +
+    "&username=" + encodeURIComponent(user) +
+    "&account=" + encodeURIComponent(user) +
+    "&mobile=" + encodeURIComponent(user) +
+    "&loginName=" + encodeURIComponent(user);
   var h = { "Content-Type": "application/x-www-form-urlencoded", "Accept": "*/*",
             "User-Agent": CFG.ua, "Device-Id": CFG.deviceId, "Device-Type": "ios" };
-  log("→ 登录");
-  return http("POST", url, h, form).then(function (r) {
-    if (!r.ok) throw new Error("连不上服务器：" + (r.error || ""));
-    var j = {};
-    try { j = JSON.parse(r.body || "{}"); } catch (e) {}
-    var t = (j.data && j.data.access_token) || j.access_token;
-    if (!t) throw new Error(j.message || j.error_description || "登录失败，检查账号密码");
-    S.sess = {
-      token: t,
-      refresh: (j.data && j.data.refresh_token) || j.refresh_token || "",
-      uid: (j.data && (j.data.userId || j.data.user_id)) || j.userId || 0,
-      exp: Date.now() + (((j.data && j.data.expires_in) || j.expires_in || 7200) - 120) * 1000
-    };
-    LS.set("fp.sess", S.sess);
-    S.cfg.user = user; S.cfg.pass = pass; LS.set("fp.cfg", S.cfg);
-    log("✓ 登录成功");
-  });
+
+  var list = P_ALT.token.slice();
+  if (P_OK.token) list = [P_OK.token].concat(list.filter(function (x) { return x !== P_OK.token; }));
+
+  var tried = [], lastMsg = "";
+
+  function attempt(i) {
+    if (i >= list.length) {
+      var tail = lastMsg ? ("：" + lastMsg) : "";
+      throw new Error("服务器上没找到登录接口" + tail + "（试了 " + list.length + " 个地址，详见日志）");
+    }
+    var path = list[i];
+    var url = S.cfg.server + path + "?current_project=" + encodeURIComponent(S.cfg.project) + "&i18n=zh_CN";
+    log("→ 登录试 " + path);
+    return http("POST", url, h, form).then(function (r) {
+      if (!r.ok) {
+        log("✕ 网络 " + (r.error || ""));
+        throw new Error("连不上服务器：" + (r.error || "网络不通") + "（地址 " + S.cfg.server + "）");
+      }
+      if (r.status === 404 || r.status === 405 || r.status === 0) {
+        log("✕ " + r.status + " " + path);
+        tried.push(path + " " + r.status);
+        return attempt(i + 1);
+      }
+      var j = {};
+      try { j = JSON.parse(r.body || "{}"); } catch (e) {}
+      var t = (j.data && (j.data.access_token || j.data.token)) || j.access_token || j.token;
+      if (!t) {
+        var msg = j.message || j.error_description || j.msg || j.error ||
+                  String(r.body || "").replace(/\s+/g, " ").slice(0, 120) ||
+                  ("HTTP " + r.status);
+        lastMsg = msg;
+        log("✕ " + r.status + " " + path + " — " + msg);
+        /* 这是真接口，只是账号/参数不对，直接报出来，别乱试到锁号 */
+        if (r.status === 400 || r.status === 401 || r.status === 422) {
+          throw new Error(msg);
+        }
+        tried.push(path + " " + r.status);
+        return attempt(i + 1);
+      }
+      setPOK("token", path);
+      S.sess = {
+        token: t,
+        refresh: (j.data && j.data.refresh_token) || j.refresh_token || "",
+        uid: (j.data && (j.data.userId || j.data.user_id || j.data.id)) || j.userId || 0,
+        exp: Date.now() + (((j.data && j.data.expires_in) || j.expires_in || 7200) - 120) * 1000
+      };
+      LS.set("fp.sess", S.sess);
+      S.cfg.user = user; S.cfg.pass = pass; LS.set("fp.cfg", S.cfg);
+      log("✓ 登录成功（" + path + "）");
+    });
+  }
+  return Promise.resolve().then(function () { return attempt(0); });
 }
+
 
 function useToken(token, uid) {
   S.sess = { token: token.trim(), uid: uid || 0, exp: Date.now() + 7 * 86400000 };
@@ -479,7 +616,7 @@ function refreshHome() {
   var box = document.getElementById("list");
   if (!box) return;
   box.innerHTML = '<div class="loading">正在取任务…</div>';
-  api(CFG.P.taskList, {}).then(function (ids) {
+  apiAuto("taskList", {}).then(function (ids) {
     ids = (ids || []).filter(function (x) { return typeof x === "number"; });
     if (!ids.length) return [];
     return api(CFG.P.status, { task: ids }).then(function (st) {
@@ -491,7 +628,7 @@ function refreshHome() {
     if (!rows.length) { box.innerHTML = '<div class="empty">当前没有待做的巡检任务</div>'; return; }
     S.tasks = [];
     return Promise.all(rows.map(function (r) {
-      return api(CFG.P.taskDetail, { taskId: r.id })
+      return apiAuto("taskDetail", { taskId: r.id, patrolTaskId: r.id, id: r.id })
         .then(function (d) { return normTask(d, r.status); })
         .catch(function () { return { patrolTaskId: r.id, name: "巡检任务 " + r.id, spots: [], status: r.status, err: true }; });
     })).then(function (list) {
@@ -549,6 +686,8 @@ function renderSpots() {
         '</div>';
       }).join("") +
     '</div>';
+  var chk = document.getElementById("chk");
+  if (chk) chk.onclick = function () { selfCheck(); };
   document.getElementById("back").onclick = function () { S.page = "home"; render(); refreshHome(); };
   document.getElementById("code").onclick = function () {
     var txt = prompt("把二维码或 NFC 里读到的整段文字贴进来：");
@@ -801,6 +940,8 @@ function renderBookAdd() {
       '<button class="btn ghost" id="manual">手工填一条</button>' +
       '<button class="btn ghost" id="fromTask" style="margin-top:10px">从当前任务里一键导入全部点位</button>' +
     '</div>';
+  var chk = document.getElementById("chk");
+  if (chk) chk.onclick = function () { selfCheck(); };
   document.getElementById("back").onclick = function () { S.page = "book"; render(); };
   document.getElementById("parse").onclick = function () { showParsed(); };
   document.getElementById("manual").onclick = function () {
@@ -891,6 +1032,8 @@ function renderBind() {
           }).join("")
         : '<div class="empty">现在还没有任务点位可选<br><br>先回巡检任务页把任务取回来</div>') +
     '</div>';
+  var chk = document.getElementById("chk");
+  if (chk) chk.onclick = function () { selfCheck(); };
   document.getElementById("back").onclick = function () { S.page = "book"; render(); };
   Array.prototype.forEach.call(app.querySelectorAll(".card[data-j]"), function (el) {
     el.onclick = function () {
@@ -980,6 +1123,8 @@ function renderForm() {
       '<button class="btn" id="sub" style="flex:2">提交</button>' +
     '</div>';
 
+  var chk = document.getElementById("chk");
+  if (chk) chk.onclick = function () { selfCheck(); };
   document.getElementById("back").onclick = function () {
     S.page = (S.formFrom === "book") ? "book" : "spots";
     render();
@@ -1186,10 +1331,48 @@ function doSubmit() {
 }
 
 /* ---------------- 预览 / 日志 ---------------- */
+function selfCheck() {
+  if (S._checking) return;
+  S._checking = true;
+  log("———— 接口自检开始 ————");
+  var done = function () { S._checking = false; S.page = "preview"; render(); };
+  var q = Promise.resolve();
+
+  if (!S.sess || !S.sess.token) {
+    if (!S.cfg.user || !S.cfg.pass) { log("✕ 先填账号密码再自检"); done(); return; }
+    q = q.then(function () { return login(S.cfg.user, S.cfg.pass, S.cfg.server, S.cfg.project); })
+         .then(function () { log("✓ 登录接口通"); })
+         .catch(function (e) { log("✕ 登录：" + (e.message || e)); throw e; });
+  } else {
+    q = q.then(function () { return api(CFG.P.status, { task: [] }); })
+         .then(function () { log("✓ 鉴权正常（status 接口通）"); })
+         .catch(function (e) { log("✕ 鉴权：" + (e.message || e)); });
+  }
+
+  q = q.then(function () {
+    return apiAuto("taskList", {}).then(function (d) {
+      log("✓ 任务列表通，" + (Array.isArray(d) ? (d.length + " 条") : "返回类型 " + typeof d));
+      return Array.isArray(d) ? d : [];
+    }).catch(function (e) { log("✕ 任务列表：" + (e.message || e)); return []; });
+  });
+
+  q = q.then(function (ids) {
+    if (!ids.length) { log("· 没有任务 id，跳过详情探测"); return; }
+    var id = ids[0];
+    return apiAuto("taskDetail", { taskId: id, patrolTaskId: id, id: id })
+      .then(function (d) { log("✓ 任务详情通（任务 " + id + "）"); })
+      .catch(function (e) { log("✕ 任务详情：" + (e.message || e)); });
+  });
+
+  q.then(function () { log("———— 自检结束 ————"); done(); })
+   .catch(function () { log("———— 自检中断 ————"); done(); });
+}
+
 function renderPreview() {
   var body = S.lastBody || (S.task ? buildBody() : null);
   app.innerHTML =
-    '<div class="bar"><button class="b" id="back">返回</button><div class="t">报文与日志</div></div>' +
+    '<div class="bar"><button class="b" id="back">返回</button><div class="t">报文与日志</div>' +
+      '<button class="b" id="chk">接口自检</button></div>' +
     '<div class="wrap">' +
       (S.submitErr ? '<div class="err">上次提交失败：' + h(S.submitErr) + '</div>' : '') +
       '<div class="info">这是要发给服务器的原始报文，和原版 App 同一个接口、同一个结构。</div>' +
@@ -1200,6 +1383,8 @@ function renderPreview() {
       '<div class="dim" style="margin:14px 0 6px">请求日志</div>' +
       '<div>' + (S.logs.length ? S.logs.map(function (l) { return '<div class="logline">' + h(l) + '</div>'; }).join("") : '<div class="dim">暂无</div>') + '</div>' +
     '</div>';
+  var chk = document.getElementById("chk");
+  if (chk) chk.onclick = function () { selfCheck(); };
   document.getElementById("back").onclick = function () {
     S.submitErr = null;
     if (S.task) { S.page = "spots"; } else { S.page = "login"; }
