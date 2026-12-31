@@ -5,6 +5,7 @@ import WebKit
 // JS 侧所有请求都通过 window.webkit.messageHandlers.api 发出去，
 // 由原生 URLSession 执行，避免网页跨域限制。
 
+@main
 final class AppDelegate: UIResponder, UIApplicationDelegate {
     var window: UIWindow?
 
