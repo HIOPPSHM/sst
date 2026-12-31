@@ -45,8 +45,7 @@ jobs:
           APP="build/Build/Products/Release-iphoneos/XunjianHelper.app"
           ls -la "$APP"
           test -f "$APP/XunjianHelper"
-          find "$APP" -name index.html
-          test -n "$(find "$APP" -name index.html -print -quit)"
+          test -f "$APP/index.html"
           rm -rf out && mkdir -p out/Payload
           cp -R "$APP" out/Payload/
           cd out && zip -qry XunjianHelper.ipa Payload && cd ..
